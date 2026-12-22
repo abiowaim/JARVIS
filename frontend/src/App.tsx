@@ -8,7 +8,7 @@ import { VitalsPanel, HandPanel, ClockPanel, WeatherPanel, LogPanel, MemoryPanel
 import { SettingsModal, CommandDrawer, ConfirmDialog, SetupWizard } from './components/Modals';
 import { useStore, normalizeTelemetry } from './store/store';
 import { api, initBackendInfo, wsUrl, errMsg } from './lib/api';
-import { sendCommand, toggleListening, stopSpeaking, refreshWeather, refreshStatuses, preloadVoices } from './lib/actions';
+import { sendCommand, toggleListening, stopSpeaking, refreshWeather, refreshStatuses, preloadVoices, speak, lectureControl } from './lib/actions';
 
 function Logo() {
   return (
@@ -85,6 +85,60 @@ export class ErrorBoundary extends Component<{ children: any }, { error: Error |
   }
 }
 
+
+function LectureBoard() {
+  const lecture = useStore((s) => s.lecture);
+  const index = useStore((s) => s.lectureIndex);
+  if (!lecture) return null;
+  const sections = lecture.sections || [];
+  const section = sections[index];
+  return (
+    <div className="lecture-board">
+      <div className="lecture-head">
+        <span>🎓 LECTURE · {lecture.topic}</span>
+        <span>{Math.min(index + 1, sections.length)} / {sections.length}</span>
+      </div>
+      {index === 0 && (lecture.objectives || []).length > 0 && (
+        <div className="lecture-objectives">
+          <h3>Learning objectives</h3>
+          <ul>{lecture.objectives.map((o: string, i: number) => <li key={i}>{o}</li>)}</ul>
+        </div>
+      )}
+      {section ? (
+        <>
+          <h1>{section.heading}</h1>
+          <ul className="lecture-points">
+            {(section.points || []).map((pt: string, i: number) => <li key={i}>{pt}</li>)}
+          </ul>
+          <svg className="lecture-flow" viewBox="0 0 600 60" aria-hidden="true">
+            {(section.points || []).slice(0, 4).map((_: string, i: number, arr: string[]) => (
+              <g key={i}>
+                <rect x={10 + i * 150} y={10} width={120} height={40} rx={8} />
+                {i < arr.length - 1 && <line x1={130 + i * 150} y1={30} x2={160 + i * 150} y2={30} />}
+              </g>
+            ))}
+          </svg>
+        </>
+      ) : (
+        <>
+          <h1>Summary &amp; Quiz</h1>
+          <p className="lecture-summary">{lecture.summary}</p>
+          <ol className="lecture-points">
+            {(lecture.quiz || []).map((q: string, i: number) => <li key={i}>{q}</li>)}
+          </ol>
+        </>
+      )}
+      <div className="lecture-controls">
+        <button className="btn" onClick={() => lectureControl('pause')}>⏸ Pause</button>
+        <button className="btn" onClick={() => lectureControl('resume')}>▶ Resume</button>
+        <button className="btn primary" onClick={() => lectureControl('next')}>Next point →</button>
+        <button className="btn" onClick={() => lectureControl('end')}>End lecture &amp; save notes</button>
+      </div>
+      <p className="hint">Voice: "next point" · "pause lecture" · "resume lecture" · "end lecture". Students can ask questions in the conversation window.</p>
+    </div>
+  );
+}
+
 export default function App() {
   const s = useStore();
   const [setupStatus, setSetupStatus] = useState<any>(null);
@@ -117,6 +171,10 @@ export default function App() {
             const name = msg.data?.name || msg.data?.model || 'model';
             store.set({ downloads: { ...store.downloads, [name]: { ...msg.data, name } } });
             if ((msg.data?.percent ?? 0) >= 100) store.toast('success', `Download complete: ${name}`);
+          } else if (msg.type === 'agent_progress') {
+            store.set({ agentTask: msg.data?.task || null });
+            store.addLog('info', `🤖 ${msg.data?.message || ''}`);
+            if (msg.data?.speak && msg.data?.message) speak(msg.data.message, true);
           } else if (msg.type === 'connected') {
             store.addLog('info', `Backend event stream ready (v${msg.data?.version || '?'})`);
           } else if (msg.type === 'event' || msg.type === 'reminder' || msg.type === 'timer' || msg.type === 'todo') {
@@ -184,11 +242,11 @@ export default function App() {
 
   return (
     <div className="app">
-      <div className="bg-grid" /><div className="bg-scan" />
+      <div className="bg-grid" /><div className="bg-scan" /><LectureBoard />
       <header className="topbar">
         <div className="brand"><Logo />
           <div><div className="brand-name">J.A.R.V.I.S.</div>
-            <div className="brand-sub">AI DESKTOP ASSISTANT · v2.0.5 · ClickLytics</div></div>
+            <div className="brand-sub">AI DESKTOP ASSISTANT · v2.0.6 · ClickLytics</div></div>
         </div>
         <nav className="tabs">
           {(['overview', 'memory', 'activity'] as const).map((t) => (
@@ -198,6 +256,8 @@ export default function App() {
           ))}
         </nav>
         <div className="topbar-right">
+          {s.config?.screen?.watch_enabled && <span className="ai-status warn" title="Screen Watch is ON (local-only)"><span className="dot" />👁 Screen Watch</span>}
+          {s.agentTask && <span className="ai-status warn"><span className="dot" />🤖 {s.agentTask}</span>}
           <span className={`ai-status ${aiDot}`} title={aiLabel}><span className="dot" />{aiLabel}</span>
           <button className="icon-btn" title="Settings" onClick={() => s.set({ settingsOpen: true })}><Settings size={17} /></button>
           {electron?.isElectron && (

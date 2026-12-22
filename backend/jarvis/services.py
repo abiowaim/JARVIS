@@ -200,6 +200,19 @@ class OllamaClient:
             return {"success": False, "reply": error, "error": error}
         return {"success": True, "reply": text.strip(), "timing": timing}
 
+    async def generate_with_image(self, model: str, prompt: str, image_b64: str) -> dict:
+        """Vision model call (moondream/llava) for screen awareness."""
+        try:
+            async with self._client(timeout=180.0) as client:
+                resp = await client.post("/api/generate", json={
+                    "model": model, "prompt": prompt, "images": [image_b64],
+                    "stream": False, "keep_alive": "30m",
+                    "options": {"temperature": 0.2, "num_predict": 200}})
+                resp.raise_for_status()
+                return {"success": True, "reply": (resp.json().get("response") or "").strip()}
+        except Exception as exc:  # noqa: BLE001
+            return {"success": False, "reply": "", "error": str(exc)}
+
     async def preload(self) -> None:
         """Warm the model in the background at startup (keep_alive 60m) so the
         first question doesn't pay cold-load latency. No-op if Ollama/model

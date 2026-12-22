@@ -23,9 +23,12 @@ from .diagnostics import run_diagnostics
 from .services import FAST_MODEL, RECOMMENDED_MODEL, TOOL_SCHEMA, ULTRA_FAST_MODEL, OllamaClient, WeatherService
 from .state import ConfigStore, Database, EventHub, default_data_dir, setup_logging, telemetry
 from .vision import VisionService, classify_gesture, vision_status
+from .agent import TaskAgent
+from .lecture import generate_lecture, save_lecture_notes
+from .screen import ScreenService
 from .voice import VoiceService
 
-VERSION = "2.0.5"
+VERSION = "2.0.6"
 
 
 class CommandRequest(BaseModel):
@@ -89,7 +92,10 @@ def create_app(data_dir: str | Path | None = None, token: str | None = None,
     weather = WeatherService(data_path, config_store, transport=weather_transport)
     voice = VoiceService(config_store, logger)
     vision = VisionService(hub, logger)
-    router = CommandRouter(db, config_store, hub, ollama, weather, logger)
+    agent = TaskAgent(db, config_store, hub, ollama, logger)
+    screen = ScreenService(config_store, hub, ollama, logger)
+    router = CommandRouter(db, config_store, hub, ollama, weather, logger,
+                           agent=agent, screen=screen)
     auth_token = token or secrets.token_urlsafe(24)
 
     async def reminder_checker():
@@ -110,6 +116,8 @@ def create_app(data_dir: str | Path | None = None, token: str | None = None,
     async def lifespan(_app: FastAPI):
         task = asyncio.create_task(reminder_checker())
         voice.preload_background()  # daemon thread; never blocks startup/health
+        if screen.enabled():
+            screen.start_watch()  # opt-in Screen Watch (local-only)
         asyncio.create_task(ollama.preload())  # warm AI model if present
         logger.info("JARVIS backend started (data dir: %s)", data_path)
         hub.publish("log", {"level": "info", "message": "JARVIS backend online."})
@@ -118,6 +126,7 @@ def create_app(data_dir: str | Path | None = None, token: str | None = None,
         finally:
             task.cancel()
             vision.stop()
+            screen.stop_watch()
             logger.info("JARVIS backend stopped")
 
     app = FastAPI(title="J.A.R.V.I.S.", version=VERSION, lifespan=lifespan)
@@ -131,6 +140,9 @@ def create_app(data_dir: str | Path | None = None, token: str | None = None,
     app.state.ollama = ollama
     app.state.weather = weather
     app.state.router = router
+    app.state.agent = agent
+    app.state.screen = screen
+    app.state.voice = voice
     app.state.logger = logger
 
     def authorised(request: Request) -> bool:
@@ -417,7 +429,7 @@ def create_app(data_dir: str | Path | None = None, token: str | None = None,
     # ---- voice --------------------------------------------------------------
     @app.get("/api/voice/status")
     async def get_voice_status():
-        return voice.status()
+        return {**voice.status(), "piper": voice.piper_status()}
 
     @app.post("/api/voice/warmup")
     async def voice_warmup():
@@ -445,6 +457,62 @@ def create_app(data_dir: str | Path | None = None, token: str | None = None,
         if wav is None:
             return JSONResponse(status, status_code=503)
         return Response(content=wav, media_type="audio/wav")
+
+    @app.post("/api/voice/download-piper")
+    async def download_piper():
+        """Download the British Piper voice (explicit user click = consent)."""
+        def progress(percent):
+            hub.publish("download_progress", {"model": "British voice (Piper)",
+                                              "status": "downloading", "percent": percent})
+        result = await voice.download_piper_voice(progress=progress)
+        return result if result["success"] else JSONResponse(result, status_code=503)
+
+    # ---- agent / screen / lecture ------------------------------------------
+    @app.post("/api/agent/stop")
+    async def agent_stop():
+        return {"success": agent.cancel(), "task": agent.running_task}
+
+    @app.get("/api/agent/status")
+    async def agent_status():
+        return {"running_task": agent.running_task,
+                "browser_available": agent.browser.available(),
+                "screen_watch": screen.enabled()}
+
+    @app.post("/api/screen/describe")
+    async def screen_describe(payload: CommandRequest):
+        return await screen.describe(payload.text)
+
+    @app.post("/api/screen/watch")
+    async def screen_watch(payload: CommandRequest):
+        enabled = payload.text.strip().lower() in ("on", "true", "1", "enable")
+        config_store.update({"screen": {"watch_enabled": enabled}})
+        if enabled:
+            screen.start_watch()
+        else:
+            screen.stop_watch()
+        return {"success": True, "watch_enabled": enabled}
+
+    @app.post("/api/lecture/generate")
+    async def lecture_generate(payload: CommandRequest):
+        cfg = config_store.get().get("lecture", {})
+        lecture = await generate_lecture(
+            ollama, payload.text.strip(),
+            level=cfg.get("level", "beginner"),
+            language=cfg.get("language", "english"),
+            course=cfg.get("course", ""))
+        return {"success": True, "lecture": lecture}
+
+    @app.post("/api/lecture/save")
+    async def lecture_save(payload: dict):
+        lecture = payload.get("lecture") or {}
+        if not lecture.get("topic"):
+            return JSONResponse({"success": False, "reason": "No lecture to save."},
+                                status_code=400)
+        path = save_lecture_notes(lecture)
+        db.create("memories", {"content": f"Lecture taught: {lecture['topic']} "
+                                          f"({lecture.get('level', 'beginner')}) — notes: {path}",
+                               "category": "lecture", "pinned": 0})
+        return {"success": True, "path": str(path)}
 
     # ---- vision -------------------------------------------------------------
     @app.get("/api/vision/status")

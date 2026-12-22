@@ -183,15 +183,67 @@ class VoiceService:
             self.logger.exception("transcription failed")
             return {"success": False, "reason": f"Transcription failed: {exc}"}
 
+    # -- Piper human voice (British male) -----------------------------------
+    PIPER_VOICES = {
+        "en_GB-alan-medium": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/alan/medium/en_GB-alan-medium.onnx",
+        "en_GB-ryan-high": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/ryan/high/en_GB-ryan-high.onnx",
+        "en_GB-jenny_dioco-medium": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/jenny_dioco/medium/en_GB-jenny_dioco-medium.onnx",
+    }
+
+    def piper_voice_path(self) -> Path:
+        cfg = self.config_store.get().get("voice", {})
+        name = cfg.get("piper_voice") or "en_GB-alan-medium"
+        return Path(self.config_store.data_dir) / "voices" / f"{name}.onnx"
+
+    def piper_status(self) -> dict:
+        path = self.piper_voice_path()
+        return {"available": _has("piper"), "engine": "piper",
+                "voice": path.stem, "downloaded": path.exists(),
+                "detail": ("ready" if path.exists() and _has("piper") else
+                           "download the British voice in Settings, Voice"
+                           if _has("piper") else "piper-tts not in this build")}
+
+    async def download_piper_voice(self, progress=None) -> dict:
+        """Download selected Piper voice (.onnx + .onnx.json) with progress."""
+        import httpx
+        path = self.piper_voice_path()
+        url = self.PIPER_VOICES.get(path.stem)
+        if not url:
+            return {"success": False, "reason": f"Unknown voice {path.stem}"}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            async with httpx.AsyncClient(timeout=1800.0, follow_redirects=True) as client:
+                for suffix in ("", ".json"):
+                    dest = Path(str(path) + suffix)
+                    if dest.exists() and dest.stat().st_size > 1000:
+                        continue
+                    async with client.stream("GET", url + suffix) as resp:
+                        resp.raise_for_status()
+                        total = int(resp.headers.get("content-length") or 0)
+                        done = 0
+                        with open(dest, "wb") as fh:
+                            async for chunk in resp.aiter_bytes(262144):
+                                fh.write(chunk)
+                                done += len(chunk)
+                                if progress and total:
+                                    progress(round(100 * done / total, 1))
+            cfg = self.config_store.get().get("voice", {})
+            self.config_store.update({"voice": {**cfg, "tts_model_path": str(path)}})
+            return {"success": True, **self.piper_status()}
+        except Exception as exc:  # noqa: BLE001
+            self.logger.exception("piper voice download failed")
+            return {"success": False, "reason": f"Voice download failed: {exc}"}
+
     def speak(self, text: str) -> tuple[bytes | None, dict]:
         """Return (wav_bytes, status). wav_bytes is None when TTS unavailable."""
         if not _has("piper"):
             return None, {"success": False, "reason": "Text-to-speech unavailable: piper-tts is not installed."}
         cfg = self.config_store.get().get("voice", {})
-        model_path = cfg.get("tts_model_path") or ""
-        if not model_path or not Path(model_path).exists():
+        model_path = cfg.get("tts_model_path") or str(self.piper_voice_path())
+        if not Path(model_path).exists():
             return None, {"success": False,
-                          "reason": "Piper voice model not configured. Set voice.tts_model_path to a downloaded .onnx voice."}
+                          "reason": "Piper voice not downloaded yet — Settings, Voice, "
+                                    "Download British voice."}
         try:
             import wave
 
@@ -199,8 +251,17 @@ class VoiceService:
 
             voice = PiperVoice.load(model_path)
             buf = io.BytesIO()
-            with wave.open(buf, "wb") as wav_file:
-                voice.synthesize_wav(text, wav_file)
+            rate = float(cfg.get("rate") or 1.02)
+            length_scale = max(0.5, min(2.0, 1.0 / rate))  # rate>1 = faster
+            try:
+                from piper.config import SynthesisConfig
+                syn = SynthesisConfig(length_scale=length_scale)
+                with wave.open(buf, "wb") as wav_file:
+                    voice.synthesize_wav(text, wav_file, syn_config=syn)
+            except Exception:
+                buf = io.BytesIO()
+                with wave.open(buf, "wb") as wav_file:
+                    voice.synthesize_wav(text, wav_file)
             return buf.getvalue(), {"success": True, "engine": "piper"}
         except Exception as exc:  # noqa: BLE001
             self.logger.exception("TTS failed")

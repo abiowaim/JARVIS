@@ -123,6 +123,22 @@ export function SettingsModal() {
               <Toggle label="Always on top" value={g('general.always_on_top', false)} onChange={(v: boolean) => put('general.always_on_top', v)} />
               <Toggle label="Fullscreen" value={g('general.fullscreen', false)} onChange={(v: boolean) => put('general.fullscreen', v)} />
               <Toggle label="Minimize to tray" value={g('general.minimize_to_tray', true)} onChange={(v: boolean) => put('general.minimize_to_tray', v)} />
+              <h3>🎓 Lecture Mode (teacher)</h3>
+              <p className="hint">Say "Jarvis, explain digital marketing to my students" — JARVIS teaches with a fullscreen board, objectives, examples, summary and quiz. Voice: next point / pause lecture / end lecture.</p>
+              <Field label="Lecture level">
+                <select value={g('lecture.level', 'beginner')} onChange={(e) => put('lecture.level', e.target.value)}>
+                  <option value="beginner">Beginner</option>
+                  <option value="intermediate">Intermediate</option>
+                  <option value="advanced">Advanced</option>
+                </select>
+              </Field>
+              <Field label="Lecture language">
+                <select value={g('lecture.language', 'english')} onChange={(e) => put('lecture.language', e.target.value)}>
+                  <option value="english">Simple English</option>
+                  <option value="urdu-mix">English + Urdu mix</option>
+                </select>
+              </Field>
+              <Field label="Class / course name"><input value={g('lecture.course', '')} onChange={(e) => put('lecture.course', e.target.value)} placeholder="e.g. Digital Marketing, Hajvery Skills Institute" /></Field>
             </>}
             {section === 'ai' && <>
               <p className="status-line">Ollama: <b className={(aiStatus?.ollama_running ?? aiStatus?.available) ? 'ok' : 'bad'}>{aiStatus ? ((aiStatus.ollama_running ?? aiStatus.available) ? 'running' : 'not running') : 'unknown (backend offline?)'}</b>
@@ -147,6 +163,14 @@ export function SettingsModal() {
                   catch (e: any) { toast('error', `Model download failed: ${errMsg(e)}`); }
                   finally { setAiBusy(''); }
                 }}>{aiBusy === 'pull' ? <Loader2 size={14} className="spin" /> : <Download size={14} />} Download model ({g('ai.model', aiStatus?.default_model)})</button>
+              )}
+              {aiStatus?.available && !(aiStatus.models || []).some((m: string) => m.includes('moondream')) && (
+                <button className="btn" disabled={aiBusy === 'vision'} onClick={async () => {
+                  setAiBusy('vision');
+                  try { await api.downloadModel('moondream'); toast('info', 'Vision model (moondream, ~1.7GB) download started — enables screen reading.'); }
+                  catch (e: any) { toast('error', `Vision model download failed: ${errMsg(e)}`); }
+                  finally { setAiBusy(''); }
+                }}>{aiBusy === 'vision' ? <Loader2 size={14} className="spin" /> : <Download size={14} />} Download vision model for Screen Watch (moondream, ~1.7GB)</button>
               )}
               {aiStatus?.slow_model && !aiStatus?.fast_model_installed && (
                 <button className="btn primary" disabled={aiBusy === 'fast'} onClick={async () => {
@@ -268,6 +292,29 @@ export function SettingsModal() {
                 } catch (e: any) { toast('error', `Speech model failed: ${errMsg(e)}`); }
                 finally { setSttBusy(false); }
               }}>{sttBusy ? 'Preparing…' : 'Download / prepare selected speech model'}</button>
+              <h3>Human voice (Piper, British)</h3>
+              <p className="status-line">Piper voice: <b>{voiceStatus?.piper
+                ? `${voiceStatus.piper.voice} — ${voiceStatus.piper.detail}`
+                : 'unknown'}</b></p>
+              <Field label="Voice">
+                <select value={g('voice.piper_voice', 'en_GB-alan-medium')} onChange={(e) => put('voice.piper_voice', e.target.value)}>
+                  <option value="en_GB-alan-medium">Alan — British male (recommended)</option>
+                  <option value="en_GB-ryan-high">Ryan — British male, high quality</option>
+                  <option value="en_GB-jenny_dioco-medium">Jenny — British female</option>
+                </select>
+              </Field>
+              <button type="button" className="btn" disabled={sttBusy} onClick={async () => {
+                setSttBusy(true);
+                try {
+                  await api.putConfig({ voice: { piper_voice: g('voice.piper_voice', 'en_GB-alan-medium') } });
+                  toast('info', 'Downloading British voice…');
+                  const r: any = await api.downloadPiper();
+                  if (r?.success) { toast('success', 'Human voice ready — JARVIS will use it now'); set({ voiceStatus: await api.voiceStatus() }); }
+                  else toast('error', `Voice download failed: ${r?.reason || 'unknown'}`);
+                } catch (e: any) { toast('error', `Voice download failed: ${errMsg(e)}`); }
+                finally { setSttBusy(false); }
+              }}>{sttBusy ? 'Downloading…' : 'Download British voice'}</button>
+              <p className="hint">Until downloaded, replies use the Windows voice.</p>
               <Toggle label="Wake word enabled" value={g('voice.wake_word_enabled', true)} onChange={(v: boolean) => put('voice.wake_word_enabled', v)} />
               <Field label="Wake word"><input value={g('voice.wake_word', 'Jarvis')} onChange={(e) => put('voice.wake_word', e.target.value)} /></Field>
               <Toggle label="Text-to-speech replies" value={g('voice.tts_enabled', true)} onChange={(v: boolean) => put('voice.tts_enabled', v)} />
@@ -294,9 +341,27 @@ export function SettingsModal() {
                   put('privacy.microphone_permission', v);
                   put('camera.enabled', v);
                 }} />
-              <p className="hint">One switch for desktop automation, microphone, camera, email, WhatsApp and calls.
-                JARVIS still asks first only for destructive or irreversible actions:
-                shutdown/restart, sending an email, closing an app, deleting a memory.</p>
+              <p className="hint"><b>Policy:</b> normal tasks are done immediately without asking.
+                <b> Confidential/sensitive actions ALWAYS ask first</b> — passwords, OTPs,
+                banking/payment, personal documents, sending emails/messages, deleting,
+                sharing files or screen externally — even with Full control on.
+                JARVIS never enters passwords or payment details.</p>
+              <Toggle label="👁 Screen Watch — JARVIS watches my screen (local-only)" value={g('screen.watch_enabled', false)}
+                onChange={async (v: boolean) => {
+                  put('screen.watch_enabled', v);
+                  try { await api.screenWatch(v); toast('info', v ? 'Screen Watch ON — local only, indicator shown at top' : 'Screen Watch OFF'); }
+                  catch (e: any) { toast('error', `Screen Watch failed: ${errMsg(e)}`); }
+                }} />
+              <Field label="Screen check interval">
+                <select value={g('screen.watch_interval_seconds', 30)} onChange={(e) => put('screen.watch_interval_seconds', Number(e.target.value))}>
+                  <option value={15}>Every 15 seconds</option>
+                  <option value={30}>Every 30 seconds</option>
+                  <option value={60}>Every 60 seconds</option>
+                </select>
+              </Field>
+              <p className="hint">Screenshots stay on this machine, are analysed locally and deleted.
+                Ask anytime: "what's on my screen", "read this screen", "what does this error say".
+                For best screen reading download the vision model in Settings, AI.</p>
               <Toggle label="Desktop automation (open/close apps, media keys)" value={g('privacy.desktop_automation', false)} onChange={(v: boolean) => put('privacy.desktop_automation', v)} />
               <Toggle label="Camera permission (hand tracking)" value={g('privacy.camera_permission', false)} onChange={(v: boolean) => put('privacy.camera_permission', v)} />
               <Toggle label="Microphone permission (voice)" value={g('privacy.microphone_permission', false)} onChange={(v: boolean) => put('privacy.microphone_permission', v)} />

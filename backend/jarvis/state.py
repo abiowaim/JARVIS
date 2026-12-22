@@ -35,7 +35,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "enabled": True,
         "wake_word": "Jarvis",
         "wake_word_enabled": True,
-        "stt_model": "base.en",
+        "stt_model": "base.en", "piper_voice": "en_GB-alan-medium",
         "tts_voice": "",
         "tts_model_path": "",
         "language": "en",
@@ -58,6 +58,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "call_preference": "whatsapp",  # or "tel"
     },
     "contacts": [],  # [{name, email, phone}]
+    "screen": {"watch_enabled": False, "watch_interval_seconds": 30},
+    "lecture": {"level": "beginner", "language": "english", "course": ""},
     "setup_complete": False,
 }
 

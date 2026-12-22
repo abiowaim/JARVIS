@@ -25,15 +25,44 @@ function logFirstSpoken() {
   pendingLatency = null;
 }
 
-export function speak(text: string, queue = false) {
+let piperQueue: Promise<void> = Promise.resolve();
+let piperAudio: HTMLAudioElement | null = null;
+
+export function speak(text: string, queue = false, rateOverride?: number) {
   const cfg = S().config || {};
   if (cfg.voice?.tts_enabled === false || cfg.tts_enabled === false) return;
-  if (!('speechSynthesis' in window)) { S().addLog('warn', 'speechSynthesis unavailable in this runtime'); return; }
   const clean = text.replace(/[*_`#>]/g, '').slice(0, 600);
   if (!clean.trim()) return;
-  if (!queue) speechSynthesis.cancel();  // queued sentences play in order
+  const piperReady = S().voiceStatus?.piper?.downloaded && S().voiceStatus?.piper?.available;
+  if (piperReady) {
+    if (!queue) { piperQueue = Promise.resolve(); try { piperAudio?.pause(); } catch { /* noop */ } }
+    piperQueue = piperQueue.then(async () => {
+      const blob = await api.speakWav(clean);
+      if (!blob) { speakWindows(clean, queue, rateOverride); return; }
+      await new Promise<void>((resolve) => {
+        const url = URL.createObjectURL(blob);
+        piperAudio = new Audio(url);
+        piperAudio.playbackRate = rateOverride ? rateOverride / Number(cfg.voice?.rate ?? 1.02) : 1;
+        piperAudio.onplay = () => { S().set({ aiState: 'speaking' }); logFirstSpoken(); };
+        piperAudio.onended = piperAudio.onerror = () => {
+          URL.revokeObjectURL(url);
+          if (S().aiState === 'speaking') S().set({ aiState: S().listening ? 'listening' : 'idle' });
+          resolve();
+        };
+        piperAudio.play().catch(() => resolve());
+      });
+    }).catch(() => { /* queue never breaks */ });
+    return;
+  }
+  speakWindows(clean, queue, rateOverride);
+}
+
+function speakWindows(clean: string, queue = false, rateOverride?: number) {
+  const cfg = S().config || {};
+  if (!('speechSynthesis' in window)) { S().addLog('warn', 'speechSynthesis unavailable in this runtime'); return; }
+  if (!queue) speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(clean);
-  u.rate = Number(cfg.voice?.rate ?? cfg.voice_rate ?? 1.02);
+  u.rate = rateOverride ?? Number(cfg.voice?.rate ?? cfg.voice_rate ?? 1.02);
   u.pitch = Number(cfg.voice?.pitch ?? cfg.voice_pitch ?? 0.9);
   const voices = speechSynthesis.getVoices();
   const pref = voices.find((v) => /en[-_]GB/i.test(v.lang) && /male|george|ryan|daniel/i.test(v.name))
@@ -45,6 +74,8 @@ export function speak(text: string, queue = false) {
 }
 export function stopSpeaking() {
   if ('speechSynthesis' in window) speechSynthesis.cancel();
+  try { piperAudio?.pause(); } catch { /* noop */ }
+  piperQueue = Promise.resolve();
   if (S().aiState === 'speaking') S().set({ aiState: 'idle' });
 }
 
@@ -64,10 +95,17 @@ export async function sendCommand(raw: string, confirm = false): Promise<void> {
     s.addMessage('jarvis', 'Commands: /note, /weather, /camera, /listen, /vitals, /memory, /reminder, /timer, /settings, /help — or just ask me anything, e.g. "open Chrome", "what\'s the weather", "remind me in 10 minutes".');
     s.set({ aiState: 'idle' }); return;
   }
+  // Lecture Mode commands (teacher)
+  const lectureMatch = text.match(/^(?:explain|teach|lecture on|start lecture(?: on)?)\s+(.+?)(?:\s+to (?:my )?(?:students|class))?$/i);
+  if (lectureMatch && !confirm) { await startLecture(lectureMatch[1].trim()); return; }
+  if (/^(next point|next section|continue lecture)$/i.test(text)) { lectureControl('next'); s.set({ aiState: 'idle' }); return; }
+  if (/^(pause lecture|pause the lecture)$/i.test(text)) { lectureControl('pause'); s.set({ aiState: 'idle' }); return; }
+  if (/^(resume lecture|continue)$/i.test(text) && S().lecture) { lectureControl('resume'); return; }
+  if (/^(end lecture|stop lecture|finish lecture)$/i.test(text)) { lectureControl('end'); s.set({ aiState: 'idle' }); return; }
   // Conversational questions stream token-by-token from the local AI with
   // sentence-level TTS, so JARVIS feels alive instead of waiting in silence.
   // Deterministic commands (apps, media, time, weather…) keep the fast route.
-  const deterministic = /^\//.test(text) || /^(open|close|launch|play|pause|stop|resume|volume|mute|unmute|next|previous|lock|sleep|restart|shutdown|shut down|remember|remind|note|timer|search|google|email|send|message|whatsapp|text|call|phone|ring|read|check|watch|what time|what'?s the time|what is the time|what'?s the date|what is the date|what day|weather|how is my system|system status|battery|help|are you there|good (morning|afternoon|evening)|hello|hi\b|hey\b)/i.test(text)
+  const deterministic = /^\//.test(text) || /^(open|close|launch|play|pause|stop|resume|volume|mute|unmute|next|previous|lock|sleep|restart|shutdown|shut down|remember|remind|note|timer|search|google|email|send|message|whatsapp|text|call|phone|ring|read|check|watch|what time|what'?s the time|what is the time|what'?s the date|what is the date|what day|weather|how is my system|system status|battery|help|are you there|good (morning|afternoon|evening)|hello|hi\b|hey\b|setup|set up|schedule|arrange|book|research|draft|explain|teach|lecture|stop task|what'?s on my screen|read this screen)/i.test(text)
     || /\b(what time is it|battery percentage|system status)\b/i.test(text);
   if (!confirm && !deterministic && S().connected) {
     try {
@@ -347,5 +385,57 @@ export async function refreshStatuses() {
   for (const [name, p, key] of jobs) {
     try { S().set({ [key]: await p } as any); }
     catch (e: any) { S().addLog('warn', `${name} status unavailable: ${errMsg(e)}`); }
+  }
+}
+
+// ---- Lecture Mode (teacher) ---------------------------------------------
+export async function startLecture(topic: string) {
+  const s = S();
+  s.set({ aiState: 'thinking' });
+  s.addLog('info', `Preparing lecture: ${topic}`);
+  try {
+    const res: any = await api.lectureGenerate(topic);
+    const lecture = res.lecture;
+    s.set({ lecture, lectureIndex: 0, lecturePlaying: true, aiState: 'idle' });
+    s.addMessage('jarvis', `Lecture ready: ${lecture.topic}. Objectives: ${(lecture.objectives || []).join('; ')}`);
+    speakLectureSection(0);
+  } catch (e: any) {
+    s.toast('error', `Lecture failed: ${errMsg(e)}`);
+    s.set({ aiState: 'error' });
+    setTimeout(() => S().set({ aiState: 'idle' }), 2600);
+  }
+}
+
+export function speakLectureSection(index: number) {
+  const { lecture } = S();
+  if (!lecture) return;
+  const sections = lecture.sections || [];
+  if (index >= sections.length) {
+    const closing = `To summarise: ${lecture.summary || ''} Now three questions for the class. `
+      + (lecture.quiz || []).map((q: string, i: number) => `Question ${i + 1}: ${q}`).join(' ');
+    S().set({ lectureIndex: index, lecturePlaying: false });
+    S().addMessage('jarvis', closing);
+    speak(closing, false, 0.95);
+    return;
+  }
+  S().set({ lectureIndex: index, lecturePlaying: true });
+  const section = sections[index];
+  speak(`${section.heading}. ${section.spoken || (section.points || []).join('. ')}`, false, 0.95);
+}
+
+export function lectureControl(cmd: 'next' | 'pause' | 'resume' | 'end') {
+  const s = S();
+  if (!s.lecture) return;
+  if (cmd === 'next') { stopSpeaking(); speakLectureSection(s.lectureIndex + 1); }
+  else if (cmd === 'pause') { stopSpeaking(); s.set({ lecturePlaying: false }); }
+  else if (cmd === 'resume') speakLectureSection(s.lectureIndex);
+  else if (cmd === 'end') {
+    stopSpeaking();
+    const lecture = s.lecture;
+    s.set({ lecture: null, lecturePlaying: false });
+    api.lectureSave(lecture)
+      .then((r: any) => s.toast('success', `Lecture notes saved: ${r.path}`))
+      .catch((e: any) => s.toast('error', `Could not save lecture notes: ${errMsg(e)}`));
+    speak('Lecture ended, Sir. Notes saved in your Documents.', false, 0.95);
   }
 }

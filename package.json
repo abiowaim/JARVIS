@@ -66,5 +66,5 @@
     "pack": "npm run build && electron-builder --win --dir",
     "start": "electron ."
   },
-  "version": "2.0.5"
+  "version": "2.0.6"
 }

@@ -97,6 +97,26 @@ export const api = {
       headers: { 'Content-Type': 'application/octet-stream' },
     }, 300000),
   visionStatus: () => request('/api/vision/status', {}, 8000),
+  downloadPiper: () => request('/api/voice/download-piper', { method: 'POST', body: '{}' }, 900000),
+  agentStop: () => request('/api/agent/stop', { method: 'POST', body: '{}' }, 10000),
+  screenWatch: (on: boolean) =>
+    request('/api/screen/watch', { method: 'POST', body: JSON.stringify({ text: on ? 'on' : 'off' }) }, 10000),
+  lectureGenerate: (topic: string) =>
+    request('/api/lecture/generate', { method: 'POST', body: JSON.stringify({ text: topic }) }, 300000),
+  lectureSave: (lecture: any) =>
+    request('/api/lecture/save', { method: 'POST', body: JSON.stringify({ lecture }) }, 30000),
+  speakWav: async (text: string): Promise<Blob | null> => {
+    try {
+      const res = await fetch(baseUrl() + '/api/voice/speak', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json',
+                   ...(info.token ? { 'X-Jarvis-Token': info.token } : {}) },
+        body: JSON.stringify({ text }),
+      });
+      if (!res.ok) return null;
+      return await res.blob();
+    } catch { return null; }
+  },
   // Explicit user click = consent for the model download.
   downloadModel: (model?: string) =>
     request('/api/ai/pull', { method: 'POST', body: JSON.stringify({ model, consent: true }) }, 30000),

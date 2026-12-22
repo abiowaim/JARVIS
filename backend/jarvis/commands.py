@@ -11,6 +11,7 @@ from urllib.parse import quote, quote_plus
 
 from . import platform_auto
 from .accounts import EmailService, normalize_phone, resolve_contact, whatsapp_url
+from .correction import correct_transcript, looks_like_command
 from .state import telemetry
 
 WEBSITES = {
@@ -57,7 +58,8 @@ HELP_TEXT = (
     "I can open apps and websites, search the web, control media and volume, tell the time, date, "
     "battery and system status, remember and recall facts, take notes, set reminders and timers, "
     "manage to-dos, report the weather, calculate, convert units, toggle camera/microphone, "
-    "read and send email, open WhatsApp chats, and open call screens. "
+    "read and send email, open WhatsApp chats, open call screens, play chess against a bot, "
+    "set up meetings, research topics into notes, read your screen, and teach lectures. "
     "Try: 'open chrome', 'read my emails', 'message Ahmed on WhatsApp saying I am coming', 'call Ahmed'."
 )
 
@@ -169,10 +171,13 @@ def parse_reminder(text: str, now: datetime | None = None) -> tuple[datetime, st
 
 
 class CommandRouter:
-    def __init__(self, db, config_store, hub, ollama, weather, logger, email_service=None):
+    def __init__(self, db, config_store, hub, ollama, weather, logger, email_service=None,
+                 agent=None, screen=None):
         self.db, self.config_store, self.hub = db, config_store, hub
         self.ollama, self.weather, self.logger = ollama, weather, logger
         self.email = email_service or EmailService(config_store)
+        self.agent = agent
+        self.screen = screen
 
     def _result(self, reply, action="none", success=True, data=None, **extra):
         return {"reply": reply, "action": action, "success": success, "data": data or {}, **extra}
@@ -200,6 +205,17 @@ class CommandRouter:
         sir = cfg.get("user", {}).get("address_form", "Sir")
         if not raw:
             return self._result(f"I didn't catch that, {sir}.", success=False)
+        # Auto-correct mishearing/typos before routing (v2.0.6).
+        corrected, was_corrected, sensitive = correct_transcript(raw, cfg)
+        if was_corrected:
+            self.hub.publish("log", {"level": "info",
+                                     "message": f'Heard: "{raw}" -> Understood: "{corrected}"'})
+            if sensitive and not confirm:
+                return self._result(
+                    f"I heard '{raw}', {sir} — did you mean '{corrected}'? "
+                    "The name may have changed, so please confirm.",
+                    "correction_confirm", success=False, needs_confirmation=True)
+            raw = corrected
         low = re.sub(r"^(jarvis|hey jarvis|ok jarvis)[,\s]+", "", raw.lower()).strip(" .!?")
         low = re.sub(r"^(please|can you|could you|would you|kindly)[,\s]+", "", low).strip(" .!?")
         raw = re.sub(r"^(please|can you|could you|would you|kindly)[,\s]+", "", raw, flags=re.I).strip()
@@ -242,6 +258,65 @@ class CommandRouter:
             self.hub.publish("device_toggle", {"device": device, "enabled": enabled})
             return self._result(f"{device.capitalize()} {'on' if enabled else 'off'}, {sir}.",
                                 f"{device}_toggle", data={"device": device, "enabled": enabled})
+
+        # ---- Agent tasks: chess / meeting / research / screen / stop -----
+        if low in ("stop task", "cancel task", "stop the task", "stop chess",
+                   "stop playing", "stop agent"):
+            stopped = self.agent.cancel() if self.agent else False
+            return self._result("Task stopped, " + sir + "." if stopped
+                                else f"No task is running, {sir}.", "agent_stop",
+                                success=stopped)
+        if re.search(r"\b(play|start)( a| the)? chess\b", low) or \
+                low in ("play chess against a bot", "play against a chess bot",
+                        "chess against a bot"):
+            level_m = re.search(r"level (\d)", low)
+            level = int(level_m.group(1)) if level_m else 3
+            if not self.agent:
+                return self._result(f"Agent tasks aren't available, {sir}.", "chess", success=False)
+            result = self.agent.start_chess(level=level, sir=sir)
+            return self._result(result["reply"], result["action"],
+                                success=result["success"], data=result.get("data") or {})
+        if re.match(r"(setup|set up|schedule|arrange|book)( a)? meeting\b", low):
+            if not self.agent:
+                return self._result(f"Agent tasks aren't available, {sir}.", "meeting", success=False)
+            result = self.agent.setup_meeting(raw, sir=sir)
+            return self._result(result["reply"], result["action"],
+                                success=result["success"], data=result.get("data") or {})
+        m = re.match(r"research (.+?)( and (make|save|write).*)?$", raw, re.I)
+        if m:
+            if not self.agent:
+                return self._result(f"Agent tasks aren't available, {sir}.", "research", success=False)
+            result = await self.agent.research_to_note(m.group(1).strip(), sir=sir)
+            return self._result(result["reply"], result["action"],
+                                success=result["success"], data=result.get("data") or {})
+        if re.search(r"(what'?s on my screen|read (this|my) screen|what does this error say|"
+                     r"help me with this|look at my screen|describe my screen)", low):
+            if not self.screen:
+                return self._result(f"Screen awareness isn't available, {sir}.", "screen", success=False)
+            result = await self.screen.describe(raw)
+            if result["success"]:
+                return self._result(result["reply"], "screen", data=result)
+            return self._result(result["reason"], "screen", success=False, data=result)
+        m = re.match(r"draft (an )?email to (.+?) (?:about|saying|that) (.+)", raw, re.I)
+        if m:
+            target_raw, topic = m.group(2), m.group(3).strip()
+            status = await self.ollama.status()
+            body = topic
+            if status["available"] and status.get("model_present"):
+                ai = await self.ollama.chat([
+                    {"role": "system", "content":
+                     "Draft a short, professional email body only (no subject line). "
+                     "Polite, clear, ready to send."},
+                    {"role": "user", "content": f"To: {target_raw}. About: {topic}"}])
+                if ai["success"] and ai["reply"]:
+                    body = ai["reply"]
+            self.db.create("notes", {"title": f"Email draft to {target_raw}",
+                                     "content": body})
+            return self._result(
+                f"Draft ready, {sir} (saved in notes):\n{body}\n\n"
+                f"Say 'email {target_raw} saying …' when you want me to send it — "
+                "I'll always confirm before sending.",
+                "email_draft", data={"draft": body, "to": target_raw})
 
         # Play a specific video/song (deterministic, no LLM wait)
         m = re.match(r"(?:play|watch) (.+?)(?: on (youtube|spotify))?$", raw, re.I)
@@ -581,6 +656,23 @@ class CommandRouter:
             res = platform_auto.open_url(url, cfg)
             return self._result(f"Searching for '{clean}', {sir}." if res["success"] else res["reason"],
                                 "search_web", success=res["success"], data={"url": url, **res})
+
+        # Garbled transcript that matched nothing: one fast LLM correction
+        # pass; only apply if it maps to a known command intent.
+        if not looks_like_command(raw):
+            status0 = await self.ollama.status()
+            if status0["available"] and status0.get("model_present"):
+                fix = await self.ollama.chat([
+                    {"role": "system", "content":
+                     "Rewrite the user's possibly misheard voice command as the most "
+                     "likely intended command or question. Output ONLY the corrected "
+                     "text, nothing else. If unsure, output the original."},
+                    {"role": "user", "content": raw}])
+                candidate = (fix.get("reply") or "").strip().strip('"')
+                if candidate and candidate.lower() != raw.lower() and looks_like_command(candidate):
+                    self.hub.publish("log", {"level": "info",
+                                             "message": f'Heard: "{raw}" -> Understood: "{candidate}"'})
+                    return await self.handle(candidate, confirm=confirm)
 
         # Unknown -> Ollama if available, else graceful message.
         status = await self.ollama.status()
