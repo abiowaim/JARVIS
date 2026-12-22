@@ -7,7 +7,7 @@ import math
 import operator
 import re
 from datetime import datetime, timedelta, timezone
-from urllib.parse import quote_plus
+from urllib.parse import quote, quote_plus
 
 from . import platform_auto
 from .accounts import EmailService, normalize_phone, resolve_contact, whatsapp_url
@@ -147,6 +147,23 @@ class CommandRouter:
     def _result(self, reply, action="none", success=True, data=None, **extra):
         return {"reply": reply, "action": action, "success": success, "data": data or {}, **extra}
 
+    async def _youtube_top_video(self, query: str) -> str:
+        """First video result URL (autoplay), via search-page HTML; no API key.
+        Falls back to the search results page."""
+        search_url = f"https://www.youtube.com/results?search_query={quote_plus(query)}"
+        try:
+            import httpx
+            async with httpx.AsyncClient(timeout=6.0, trust_env=False, follow_redirects=True,
+                                         headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}) as client:
+                resp = await client.get(search_url)
+                resp.raise_for_status()
+                ids = re.findall(r'"videoId":"([A-Za-z0-9_-]{11})"', resp.text)
+                if ids:
+                    return f"https://www.youtube.com/watch?v={ids[0]}&autoplay=1"
+        except Exception:  # noqa: BLE001 - fallback below
+            pass
+        return search_url
+
     async def handle(self, text: str, confirm: bool = False) -> dict:
         raw = (text or "").strip()
         cfg = self.config_store.get()
@@ -193,6 +210,25 @@ class CommandRouter:
             self.hub.publish("device_toggle", {"device": device, "enabled": enabled})
             return self._result(f"{device.capitalize()} {'on' if enabled else 'off'}, {sir}.",
                                 f"{device}_toggle", data={"device": device, "enabled": enabled})
+
+        # Play a specific video/song (deterministic, no LLM wait)
+        m = re.match(r"(?:play|watch) (.+?)(?: on (youtube|spotify))?$", raw, re.I)
+        if m and m.group(1).strip().lower() not in ("music", "pause", "play", "play pause", "it", "that", "next", "previous"):
+            query = m.group(1).strip()
+            platform = (m.group(2) or "youtube").lower()
+            if platform == "spotify":
+                url = f"https://open.spotify.com/search/{quote(query)}"
+                res = platform_auto.open_external(url, cfg)
+                return self._result(
+                    f"Opening Spotify search for '{query}', {sir} — tap the track to play it."
+                    if res["success"] else res["reason"],
+                    "play_spotify", success=res["success"], data={"url": url, **res})
+            url = await self._youtube_top_video(query)
+            res = platform_auto.open_external(url, cfg)
+            return self._result(
+                f"Playing '{query}' on YouTube, {sir}." if res["success"] else res["reason"],
+                "play_youtube", success=res["success"], data={"url": url, **res})
+
 
         # Media / volume
         media_map = {"play": "media_play_pause", "pause": "media_play_pause", "resume": "media_play_pause",
@@ -440,12 +476,17 @@ class CommandRouter:
                     "call", success=False)
             pref = str(cfg.get("accounts", {}).get("call_preference") or "whatsapp").lower()
             if "whatsapp" in low or pref != "tel":
-                url = whatsapp_url(contact["phone"])
-                res = platform_auto.open_external(url, cfg)
                 name = contact.get("name") or target_raw.strip()
+                # Best-effort one-step: WhatsApp desktop call deep link.
+                # If the installed WhatsApp ignores it, fall back to the chat.
+                url = f"whatsapp://call?phone={normalize_phone(contact['phone'])}"
+                res = platform_auto.open_external(url, cfg)
+                if not res["success"]:
+                    url = whatsapp_url(contact["phone"])
+                    res = platform_auto.open_external(url, cfg)
                 return self._result(
-                    f"I've opened {name} in WhatsApp, {sir} — tap the call icon to ring them. "
-                    "I can't place the call myself without a calling service." if res["success"]
+                    f"Calling {name} on WhatsApp, {sir}. If it only opened the chat, tap the call icon — "
+                    "I can't place phone-network calls myself without a calling service." if res["success"]
                     else res["reason"],
                     "call", success=res["success"], data={"url": url, **res})
             url = "tel:+" + normalize_phone(contact["phone"])

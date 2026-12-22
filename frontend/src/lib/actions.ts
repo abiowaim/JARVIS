@@ -46,7 +46,7 @@ export async function sendCommand(raw: string, confirm = false): Promise<void> {
   // Conversational questions stream token-by-token from the local AI with
   // sentence-level TTS, so JARVIS feels alive instead of waiting in silence.
   // Deterministic commands (apps, media, time, weather…) keep the fast route.
-  const deterministic = /^\//.test(text) || /^(open|close|launch|play|pause|stop|resume|volume|mute|unmute|next|previous|lock|sleep|restart|shutdown|shut down|remember|remind|note|timer|search|google|email|send|message|whatsapp|text|call|phone|ring|read|check|what time|what'?s the time|what is the time|what'?s the date|what is the date|what day|weather|how is my system|system status|battery|help|are you there|good (morning|afternoon|evening)|hello|hi\b|hey\b)/i.test(text)
+  const deterministic = /^\//.test(text) || /^(open|close|launch|play|pause|stop|resume|volume|mute|unmute|next|previous|lock|sleep|restart|shutdown|shut down|remember|remind|note|timer|search|google|email|send|message|whatsapp|text|call|phone|ring|read|check|watch|what time|what'?s the time|what is the time|what'?s the date|what is the date|what day|weather|how is my system|system status|battery|help|are you there|good (morning|afternoon|evening)|hello|hi\b|hey\b)/i.test(text)
     || /\b(what time is it|battery percentage|system status)\b/i.test(text);
   if (!confirm && !deterministic && S().connected) {
     try {

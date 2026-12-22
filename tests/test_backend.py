@@ -366,8 +366,8 @@ def test_whatsapp_and_call_open_links(client, monkeypatch):
     assert r["success"] is True and opened["url"].startswith("https://wa.me/923451234567?text=")
     assert "press send" in r["reply"]
     r = cmd(client, "call Ahmed")
-    assert r["success"] is True and opened["url"] == "https://wa.me/923451234567"
-    assert "can't place the call myself" in r["reply"]
+    assert r["success"] is True and opened["url"] == "whatsapp://call?phone=923451234567"
+    assert "can't place phone-network calls myself" in r["reply"]
     r = cmd(client, "call Nobody")
     assert r["success"] is False
 
@@ -396,3 +396,15 @@ def test_setup_wizard_not_reshown_on_upgrade(tmp_path):
     assert store.get()["setup_complete"] is True  # existing install = upgrade
     fresh = ConfigStore(tmp_path / "fresh")
     assert fresh.get()["setup_complete"] is False  # true first run
+
+
+def test_play_youtube_spotify(client, monkeypatch):
+    from jarvis import platform_auto
+    opened = {}
+    monkeypatch.setattr(platform_auto, "open_external",
+                        lambda url, cfg=None: opened.update(url=url) or {"success": True, "url": url})
+    r = cmd(client, "play lofi beats on spotify")
+    assert r["action"] == "play_spotify" and "open.spotify.com/search/lofi" in opened["url"]
+    # YouTube extraction falls back to search page when fetch fails (offline here)
+    r = cmd(client, "play funny cats on youtube")
+    assert r["action"] == "play_youtube" and "youtube.com" in opened["url"]

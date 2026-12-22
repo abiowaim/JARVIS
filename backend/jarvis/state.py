@@ -21,6 +21,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "user": {"name": "Adnan", "address_form": "Sir"},
     "ai": {
         "model": "qwen2.5:3b-instruct",
+        "speed_mode": "balanced",  # ultra=1.5b, balanced=3b, quality=qwen3.5:4b
         "ollama_url": "http://127.0.0.1:11434",
         "allow_model_download": False,
         "temperature": 0.7,

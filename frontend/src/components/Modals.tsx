@@ -157,6 +157,18 @@ export function SettingsModal() {
                   finally { setAiBusy(''); }
                 }}><Zap size={14} /> Switch to fast model (download 1.9GB) — replies in seconds, not 20s</button>
               )}
+              <Field label="Speed mode" hint="Ultra-fast replies quickest on CPU; Quality is smartest but slowest">
+                <select value={g('ai.speed_mode', 'balanced')} onChange={(e) => {
+                  const mode = e.target.value;
+                  put('ai.speed_mode', mode);
+                  put('ai.model', mode === 'ultra' ? 'qwen2.5:1.5b-instruct'
+                    : mode === 'quality' ? 'qwen3.5:4b' : 'qwen2.5:3b-instruct');
+                }}>
+                  <option value="ultra">⚡ Ultra-fast (qwen2.5:1.5b)</option>
+                  <option value="balanced">Balanced (qwen2.5:3b)</option>
+                  <option value="quality">Quality (qwen3.5:4b, slow)</option>
+                </select>
+              </Field>
               <Field label="Model" hint="qwen2.5:3b-instruct = fast; qwen2.5:1.5b-instruct = ultra-fast; qwen3.5:4b = smarter but slow on CPU">
                 <select value={g('ai.model', aiStatus?.current_model || aiStatus?.default_model || 'qwen2.5:3b-instruct')} onChange={(e) => put('ai.model', e.target.value)}>
                   {Array.from(new Set([g('ai.model', aiStatus?.default_model || 'qwen2.5:3b-instruct'),
