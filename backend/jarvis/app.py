@@ -179,6 +179,13 @@ def create_app(data_dir: str | Path | None = None, token: str | None = None,
                 else:
                     acc["email_password"] = ""
             # empty/masked password in a settings save never erases the stored one
+        # Full control master toggle cascades to every permission.
+        privacy = patch.get("privacy")
+        if isinstance(privacy, dict) and "full_control" in privacy:
+            on = bool(privacy["full_control"])
+            privacy.update({"full_control": on, "desktop_automation": on,
+                            "camera_permission": on, "microphone_permission": on})
+            patch["camera"] = {**(patch.get("camera") or {}), "enabled": on}
         updated = config_store.update(patch)
         hub.publish("config", {"updated": True})
         return updated
@@ -487,8 +494,15 @@ def create_app(data_dir: str | Path | None = None, token: str | None = None,
         }
 
     @app.post("/api/setup/complete")
-    async def setup_complete():
-        config_store.update({"setup_complete": True})
+    async def setup_complete(payload: dict | None = None):
+        patch: dict = {"setup_complete": True}
+        payload = payload or {}
+        if "full_control" in payload or payload.get("desktop_automation"):
+            on = bool(payload.get("full_control", payload.get("desktop_automation")))
+            patch["privacy"] = {"full_control": on, "desktop_automation": on,
+                                "camera_permission": on, "microphone_permission": on}
+            patch["camera"] = {"enabled": on}
+        config_store.update(patch)
         hub.publish("log", {"level": "info", "message": "First-run setup completed."})
         return {"success": True, "setup_complete": True}
 

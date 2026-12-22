@@ -42,6 +42,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "camera": {"enabled": False, "device_index": 0, "gestures_enabled": False},
     "appearance": {"theme": "dark", "accent": "#00d4ff", "animations": True},
     "privacy": {
+        "full_control": False,
         "desktop_automation": False,
         "camera_permission": False,
         "microphone_permission": False,
@@ -100,6 +101,13 @@ class ConfigStore:
                     # Existing installs saved "base" explicitly, so map it.
                     if self.data.get("voice", {}).get("stt_model") == "base":
                         self.data["voice"]["stt_model"] = "base.en"
+                        self.save()
+                    # Upgrade migration: an existing config file means this
+                    # is NOT a true first run — never reshow the setup wizard
+                    # after an upgrade (older versions didn't always persist
+                    # setup_complete, e.g. when the wizard was skipped).
+                    if not self.data.get("setup_complete"):
+                        self.data["setup_complete"] = True
                         self.save()
             except (OSError, json.JSONDecodeError):
                 # Keep defaults; diagnostics reports integrity separately.

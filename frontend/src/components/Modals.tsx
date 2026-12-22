@@ -256,6 +256,17 @@ export function SettingsModal() {
               <Field label="Accent colour"><input type="color" value={g('appearance.accent', '#00f0ff')} onChange={(e) => { put('appearance.accent', e.target.value); document.documentElement.style.setProperty('--cyan', e.target.value); }} /></Field>
             </>}
             {section === 'privacy' && <>
+              <Toggle label="⚡ Full control — let JARVIS do everything I say" value={g('privacy.full_control', false)}
+                onChange={(v: boolean) => {
+                  put('privacy.full_control', v);
+                  put('privacy.desktop_automation', v);
+                  put('privacy.camera_permission', v);
+                  put('privacy.microphone_permission', v);
+                  put('camera.enabled', v);
+                }} />
+              <p className="hint">One switch for desktop automation, microphone, camera, email, WhatsApp and calls.
+                JARVIS still asks first only for destructive or irreversible actions:
+                shutdown/restart, sending an email, closing an app, deleting a memory.</p>
               <Toggle label="Desktop automation (open/close apps, media keys)" value={g('privacy.desktop_automation', false)} onChange={(v: boolean) => put('privacy.desktop_automation', v)} />
               <Toggle label="Camera permission (hand tracking)" value={g('privacy.camera_permission', false)} onChange={(v: boolean) => put('privacy.camera_permission', v)} />
               <Toggle label="Microphone permission (voice)" value={g('privacy.microphone_permission', false)} onChange={(v: boolean) => put('privacy.microphone_permission', v)} />
@@ -369,7 +380,7 @@ export function ConfirmDialog() {
 export function SetupWizard({ status, onDone }: { status: any; onDone: () => void }) {
   const toast = useStore((s) => s.toast);
   const downloads = useStore((s) => s.downloads);
-  const [automation, setAutomation] = useState(false);
+  const [automation, setAutomation] = useState(true);
   const [busy, setBusy] = useState('');
   const hw = status?.hardware || status?.system || {};
   const ollama = status?.ollama || {};
@@ -393,7 +404,7 @@ export function SetupWizard({ status, onDone }: { status: any; onDone: () => voi
         const cfg: any = await api.getConfig().catch(() => ({}));
         await api.putConfig({ ...cfg, privacy: { ...(cfg.privacy || {}), desktop_automation: true } });
       }
-      await api.setupComplete({ desktop_automation: automation, model });
+      await api.setupComplete({ desktop_automation: automation, full_control: automation, model });
       toast('success', 'Setup complete — welcome aboard.');
       onDone();
     } catch (e: any) { toast('error', `Could not finish setup: ${errMsg(e)}`); }
@@ -444,10 +455,15 @@ export function SetupWizard({ status, onDone }: { status: any; onDone: () => voi
           }}><Zap size={14} /> Switch to fast model ({status.fast_model || 'qwen2.5:3b-instruct'}, 1.9GB) — recommended</button>
         )}
         <h3>Permissions</h3>
-        <Toggle label="Allow desktop automation (open/close apps, media keys)" value={automation} onChange={setAutomation} />
-        <p className="hint">You can change this later in Settings → Advanced. Destructive actions always ask first.</p>
+        <Toggle label="⚡ Full control — let JARVIS do everything I say" value={automation} onChange={setAutomation} />
+        <p className="hint">Enables desktop automation, microphone, camera, email, WhatsApp and calls in one switch
+          (Settings → Privacy). JARVIS still asks first only for destructive or irreversible actions:
+          shutdown/restart, sending an email, closing an app, deleting a memory.</p>
         <div className="modal-foot">
-          <button className="btn ghost" onClick={onDone}>Skip for now</button>
+          <button className="btn ghost" onClick={async () => {
+            try { await api.setupComplete({}); } catch { /* still close */ }
+            onDone();
+          }}>Skip for now</button>
           <button className="btn primary" disabled={busy === 'finish'} onClick={finish}>
             {busy === 'finish' ? 'Finishing…' : 'Finish setup'}
           </button>

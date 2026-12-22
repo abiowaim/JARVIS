@@ -40,9 +40,33 @@ def _fail(reason: str) -> dict:
 
 
 def _gate(config: dict | None) -> dict | None:
-    if config is not None and not config.get("privacy", {}).get("desktop_automation", False):
-        return _fail("Desktop automation is disabled. Enable privacy.desktop_automation in Settings to allow it.")
+    privacy = (config or {}).get("privacy", {})
+    if config is not None and not (privacy.get("desktop_automation") or privacy.get("full_control")):
+        return _fail("Desktop automation is disabled. Enable Full control in Settings, Privacy to allow it.")
     return None
+
+
+def close_app(name: str, config: dict | None = None) -> dict:
+    """Gracefully close an allowlisted app (taskkill without /F asks the app
+    to close, so unsaved-work prompts still appear). Caller confirms first."""
+    key = (name or "").strip().lower()
+    key = key.replace("visual studio code", "vscode").replace("google chrome", "chrome") \
+             .replace("microsoft edge", "edge").replace("file explorer", "explorer")
+    if key not in APP_ALLOWLIST:
+        return _fail(f"'{name}' is not in the application allowlist.")
+    gated = _gate(config)
+    if gated:
+        return gated
+    if not IS_WINDOWS:
+        return _fail("Closing apps is only available on Windows.")
+    exe = APP_ALLOWLIST[key][0]
+    try:
+        proc = subprocess.run(["taskkill", "/IM", exe], capture_output=True, text=True, timeout=15)
+    except Exception as exc:  # noqa: BLE001
+        return _fail(f"Could not close {key}: {exc}")
+    if proc.returncode != 0:
+        return _fail(f"{key} doesn't appear to be running, or Windows refused to close it.")
+    return {"success": True, "app": key}
 
 
 def discover_apps() -> list[dict]:

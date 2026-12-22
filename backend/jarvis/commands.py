@@ -255,6 +255,12 @@ class CommandRouter:
         m = re.match(r"forget( about)? (.+)", low)
         if m:
             items = self.db.list("memories", search=m.group(2).strip(), limit=50)
+            if items and not confirm:
+                return self._result(
+                    f"Shall I permanently delete {len(items)} memor{'y' if len(items) == 1 else 'ies'} "
+                    f"matching '{m.group(2).strip()}', {sir}? Please confirm.",
+                    "forget", success=False, data={"matched": len(items)},
+                    needs_confirmation=True)
             for i in items:
                 self.db.delete("memories", i["id"])
             return self._result(f"Forgotten, {sir}." if items else f"Nothing matched, {sir}.",
@@ -458,6 +464,18 @@ class CommandRouter:
             res = platform_auto.open_url(url, cfg)
             return self._result(f"Searching for '{query}', {sir}." if res["success"] else res["reason"],
                                 "search_web", success=res["success"], data={"url": url, **res})
+
+        # Close app (confirmation-gated: unsaved work)
+        m = re.match(r"close (.+)", low)
+        if m:
+            target = m.group(1).strip()
+            if not confirm:
+                return self._result(
+                    f"Shall I close {target}, {sir}? Save any unsaved work first — please confirm.",
+                    "close_app", success=False, needs_confirmation=True)
+            res = platform_auto.close_app(target, cfg)
+            return self._result(f"Closing {target}, {sir}." if res["success"] else res["reason"],
+                                "close_app", success=res["success"], data=res)
 
         # Open website / app
         m = re.match(r"open (.+)", low)

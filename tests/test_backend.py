@@ -91,7 +91,8 @@ def test_command_remember_recall_forget(client):
     assert cmd(client, "remember that the wifi password hint is on the router")["success"]
     recalled = cmd(client, "what do you remember about wifi")
     assert "wifi" in recalled["reply"]
-    assert cmd(client, "forget about wifi")["data"]["deleted"] >= 1
+    assert cmd(client, "forget about wifi")["needs_confirmation"] is True
+    assert cmd(client, "forget about wifi", confirm=True)["data"]["deleted"] >= 1
 
 
 def test_command_note_reminder_timer(client):
@@ -369,3 +370,29 @@ def test_whatsapp_and_call_open_links(client, monkeypatch):
     assert "can't place the call myself" in r["reply"]
     r = cmd(client, "call Nobody")
     assert r["success"] is False
+
+
+def test_full_control_cascade_and_confirmations(client):
+    saved = client.put("/api/config", json={"privacy": {"full_control": True}}).json()
+    assert saved["privacy"]["desktop_automation"] is True
+    assert saved["privacy"]["microphone_permission"] is True
+    assert saved["privacy"]["camera_permission"] is True
+    saved = client.put("/api/config", json={"privacy": {"full_control": False}}).json()
+    assert saved["privacy"]["desktop_automation"] is False
+    # destructive actions still confirm
+    cmd(client, "remember my bike is blue")
+    r = cmd(client, "forget bike")
+    assert r["needs_confirmation"] is True
+    r = cmd(client, "close chrome")
+    assert r["needs_confirmation"] is True
+
+
+def test_setup_wizard_not_reshown_on_upgrade(tmp_path):
+    import json as _json
+    from jarvis.state import ConfigStore
+    (tmp_path / "config.json").write_text(_json.dumps(
+        {"ai": {"model": "qwen3.5:4b"}, "privacy": {"desktop_automation": True}}))
+    store = ConfigStore(tmp_path)
+    assert store.get()["setup_complete"] is True  # existing install = upgrade
+    fresh = ConfigStore(tmp_path / "fresh")
+    assert fresh.get()["setup_complete"] is False  # true first run
