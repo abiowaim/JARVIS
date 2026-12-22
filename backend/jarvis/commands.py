@@ -170,14 +170,23 @@ def parse_reminder(text: str, now: datetime | None = None) -> tuple[datetime, st
     return None
 
 
+def _accepts_kind(obj) -> bool:
+    import inspect
+    try:
+        return "kind" in inspect.signature(obj.click_target).parameters
+    except Exception:
+        return False
+
+
 class CommandRouter:
     def __init__(self, db, config_store, hub, ollama, weather, logger, email_service=None,
-                 agent=None, screen=None):
+                 agent=None, screen=None, desktop=None):
         self.db, self.config_store, self.hub = db, config_store, hub
         self.ollama, self.weather, self.logger = ollama, weather, logger
         self.email = email_service or EmailService(config_store)
         self.agent = agent
         self.screen = screen
+        self.desktop = desktop
 
     def _result(self, reply, action="none", success=True, data=None, **extra):
         return {"reply": reply, "action": action, "success": success, "data": data or {}, **extra}
@@ -198,6 +207,54 @@ class CommandRouter:
         except Exception:  # noqa: BLE001 - fallback below
             pass
         return search_url
+
+    def _desktop_command(self, raw: str, low: str, sir: str) -> dict:
+        """Synchronous desktop action (run in thread). Logs every step."""
+        d = self.desktop
+        try:
+            m = re.match(r"scroll (down|up)(?: (\d+))?$", low)
+            if m:
+                clicks = int(m.group(2) or 5)
+                d.scroll(-clicks if m.group(1) == "down" else clicks)
+                return {"reply": f"Scrolled {m.group(1)}, {sir}.", "success": True}
+            m = re.match(r"type (.+)$", raw, re.I)
+            if m:
+                text = m.group(1).strip(" \"'")
+                if re.search(r"password|otp|one[- ]time code", text, re.I):
+                    return {"reply": f"I never type passwords or OTPs, {sir} — "
+                                     "please enter that yourself.", "success": False}
+                d.type_text(text)
+                return {"reply": f"Typed it, {sir}.", "success": True}
+            m = re.match(r"press (.+)$", low)
+            if m:
+                keys = [k.strip() for k in re.split(r"\+| and ", m.group(1)) if k.strip()]
+                if len(keys) > 1:
+                    d.hotkey(*keys)
+                else:
+                    d.press(keys[0])
+                return {"reply": f"Pressed {'+'.join(keys)}, {sir}.", "success": True}
+            m = re.match(r"(double|right)[ -]?click (?:on )?(?:the )?(.+)$", low)
+            kind = m.group(1) if m else "click"
+            target = (m.group(2) if m else
+                      re.match(r"click (?:on )?(?:the )?(.+?)(?: button| icon| link)?$", low).group(1)).strip()
+            result = d.click_target(target,
+                                    button="right" if kind == "right" else "left",
+                                    clicks=2 if kind == "double" else 1)
+            if isinstance(result, dict):
+                if result.get("success"):
+                    return {"reply": f"Clicked {target}, {sir}.", "success": True, "data": result}
+                return {"reply": result.get("reply") or
+                        f"I couldn't find '{target}' on your screen, {sir}. "
+                        "Make sure it's visible and try again, or tell me where it is.",
+                        "success": False, "data": result}
+            return {"reply": f"Clicked {target}, {sir}." if result else
+                    f"I couldn't find '{target}' on your screen, {sir}.",
+                    "success": bool(result)}
+        except Exception as exc:  # noqa: BLE001
+            self.logger.exception("desktop command failed")
+            return {"reply": f"Desktop control failed at that step, {sir}: {exc}. "
+                             "Check Full control is on and try again.",
+                    "success": False}
 
     async def handle(self, text: str, confirm: bool = False) -> dict:
         raw = (text or "").strip()
@@ -276,11 +333,52 @@ class CommandRouter:
             result = self.agent.start_chess(level=level, sir=sir)
             return self._result(result["reply"], result["action"],
                                 success=result["success"], data=result.get("data") or {})
-        if re.match(r"(setup|set up|schedule|arrange|book)( a)? meeting\b", low):
+        if re.search(r"\b(alarm|wake me)\b", low) and re.search(
+                r"\b(set|setup|set up|create|alarm|wake)\b", low):
+            from .agent import parse_alarm
+            from datetime import timezone as _tz
+            parsed_alarm = parse_alarm(raw)
+            if parsed_alarm and parsed_alarm.get("cancel"):
+                return self._result(f"Say 'cancel reminder' in the Memory tab to remove alarms, {sir}.",
+                                    "alarm", success=False)
+            if parsed_alarm:
+                when = parsed_alarm["when"]
+                label = parsed_alarm["label"]
+                item = self.db.create("reminders", {
+                    "text": f"⏰ Alarm: {label}" if label != "Alarm" else "⏰ Alarm",
+                    "due_at": when.astimezone(_tz.utc).isoformat(), "done": 0})
+                when_str = when.strftime("%A %d %B at %I:%M %p").replace(" 0", " ")
+                return self._result(
+                    f"Alarm set, {sir} — {when_str}. I'll sound and speak when it fires.",
+                    "alarm", data={"alarm": item, "when": when.isoformat()})
+            return self._result(f"I couldn't parse that alarm, {sir}. Try 'set alarm for 7am'.",
+                                "alarm", success=False)
+        if "meeting" in low and re.search(
+                r"\b(setup|set up|schedule|arrange|book|create|fix|plan|organize|organise)\b", low):
             if not self.agent:
                 return self._result(f"Agent tasks aren't available, {sir}.", "meeting", success=False)
             result = self.agent.setup_meeting(raw, sir=sir)
             return self._result(result["reply"], result["action"],
+                                success=result["success"], data=result.get("data") or {})
+        # ---- Real desktop control: his mouse, his screen (v2.0.7) ----
+        desktop_m = (
+            re.match(r"click (?:on )?(?:the )?(.+?)(?: button| icon| link)?$", low)
+            or re.match(r"(double|right)[ -]?click (?:on )?(?:the )?(.+)$", low)
+            or re.match(r"type (.+)$", raw, re.I)
+            or re.match(r"scroll (down|up)(?: (\d+))?$", low)
+            or re.match(r"press (.+)$", low))
+        if desktop_m and not low.startswith("clickbait"):
+            if not cfg.get("privacy", {}).get("desktop_automation"):
+                return self._result(
+                    f"Desktop control is off, {sir}. Turn on Full control in "
+                    "Settings, Privacy, and I'll use your mouse and screen.",
+                    "desktop", success=False)
+            if not self.desktop:
+                return self._result(f"Desktop control isn't available in this build, {sir}.",
+                                    "desktop", success=False)
+            import asyncio as _asyncio
+            result = await _asyncio.to_thread(self._desktop_command, raw, low, sir)
+            return self._result(result["reply"], "desktop",
                                 success=result["success"], data=result.get("data") or {})
         m = re.match(r"research (.+?)( and (make|save|write).*)?$", raw, re.I)
         if m:

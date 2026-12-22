@@ -10,6 +10,7 @@ declare global {
       setAlwaysOnTop: (v: boolean) => void; setFullscreen: (v: boolean) => void;
       setAutostart: (v: boolean) => void;
       onPushToTalk: (cb: () => void) => void;
+      onEmergencyStop?: (cb: () => void) => void;
       isElectron: boolean;
     };
   }

@@ -89,52 +89,219 @@ export class ErrorBoundary extends Component<{ children: any }, { error: Error |
 function LectureBoard() {
   const lecture = useStore((s) => s.lecture);
   const index = useStore((s) => s.lectureIndex);
+  const courseCfg = useStore((s) => s.config?.lecture?.course);
+  const [showAnswers, setShowAnswers] = useState(false);
+
+  // Answers start hidden on every slide / new lecture.
+  useEffect(() => { setShowAnswers(false); }, [lecture, index]);
+
+  // Presenter keyboard: →/PageDown next, ←/PageUp previous, Esc end.
+  useEffect(() => {
+    if (!lecture) return;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      const typing = !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA'
+        || t.tagName === 'SELECT' || t.isContentEditable);
+      if (e.key === 'Escape') { e.preventDefault(); lectureControl('end'); }
+      else if (typing) return;
+      else if (e.key === 'ArrowRight' || e.key === 'PageDown') { e.preventDefault(); lectureControl('next'); }
+      else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); lectureControl('prev'); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lecture]);
+
   if (!lecture) return null;
-  const sections = lecture.sections || [];
-  const section = sections[index];
+
+  const sections: any[] = Array.isArray(lecture.sections) ? lecture.sections : [];
+  // Slides: 0 = title, 1..N = sections, N+1 = summary, N+2 = quiz & homework.
+  const totalSlides = sections.length + 3;
+  const slide = Math.min(Math.max(index, 0), totalSlides - 1);
+  const isTitle = slide === 0;
+  const isSummary = slide === sections.length + 1;
+  const isQuiz = slide === sections.length + 2;
+  const section = !isTitle && !isSummary && !isQuiz ? sections[slide - 1] : null;
+  const course = lecture.course || courseCfg || '';
+  const objectives: string[] = lecture.objectives || [];
+  const prerequisites: string[] = lecture.prerequisites || [];
+  const quiz = (lecture.quiz || []).map((item: any) => (typeof item === 'string'
+    ? { q: item, a: '' }
+    : { q: String(item?.q || item?.question || ''), a: String(item?.a || item?.answer || '') }));
+  const hasAnswers = quiz.some((item: any) => item.a);
+  const flow: string[] = section && Array.isArray(section.flow) ? section.flow.filter(Boolean) : [];
+  const position = section ? `Section ${slide} / ${sections.length}`
+    : isTitle ? 'Introduction' : isSummary ? 'Summary' : 'Quiz & homework';
+  const progress = Math.round(((slide + 1) / totalSlides) * 100);
+  const sideBoxes = section && (section.example || section.mistake || section.check);
+
   return (
     <div className="lecture-board">
-      <div className="lecture-head">
-        <span>🎓 LECTURE · {lecture.topic}</span>
-        <span>{Math.min(index + 1, sections.length)} / {sections.length}</span>
-      </div>
-      {index === 0 && (lecture.objectives || []).length > 0 && (
-        <div className="lecture-objectives">
-          <h3>Learning objectives</h3>
-          <ul>{lecture.objectives.map((o: string, i: number) => <li key={i}>{o}</li>)}</ul>
+      <header className="lecture-topbar">
+        <div className="lecture-course">🎓 {course || 'Lecture'}</div>
+        <div className="lecture-topic">{lecture.topic}</div>
+        <div className="lecture-position">
+          <span>{position}</span>
+          <small>Slide {slide + 1} of {totalSlides}</small>
         </div>
-      )}
-      {section ? (
-        <>
-          <h1>{section.heading}</h1>
-          <ul className="lecture-points">
-            {(section.points || []).map((pt: string, i: number) => <li key={i}>{pt}</li>)}
-          </ul>
-          <svg className="lecture-flow" viewBox="0 0 600 60" aria-hidden="true">
-            {(section.points || []).slice(0, 4).map((_: string, i: number, arr: string[]) => (
-              <g key={i}>
-                <rect x={10 + i * 150} y={10} width={120} height={40} rx={8} />
-                {i < arr.length - 1 && <line x1={130 + i * 150} y1={30} x2={160 + i * 150} y2={30} />}
-              </g>
-            ))}
-          </svg>
-        </>
-      ) : (
-        <>
-          <h1>Summary &amp; Quiz</h1>
-          <p className="lecture-summary">{lecture.summary}</p>
-          <ol className="lecture-points">
-            {(lecture.quiz || []).map((q: string, i: number) => <li key={i}>{q}</li>)}
-          </ol>
-        </>
-      )}
+      </header>
+      <div className="lecture-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100}
+        aria-valuenow={progress} aria-label="Lecture progress">
+        <div style={{ width: `${progress}%` }} />
+      </div>
+
+      <div className="lecture-slide" key={slide}>
+        {isTitle && (
+          <>
+            <div className="lecture-kicker">{course ? `${course} · ` : ''}Today's lecture</div>
+            <h1 className="lecture-title">{lecture.topic}</h1>
+            {lecture.hook && <p className="lecture-hook">{lecture.hook}</p>}
+            <div className="lecture-meta">
+              {lecture.level && <span className="lecture-chip">Level: {lecture.level}</span>}
+              <span className="lecture-chip">{sections.length} sections</span>
+              {lecture.ai_generated === true && (
+                <span className="lecture-chip">AI-generated{lecture.model_used ? ` · ${lecture.model_used}` : ''}</span>
+              )}
+              {lecture.ai_generated === false && <span className="lecture-chip warn">Built-in template</span>}
+            </div>
+            {lecture.note && <div className="lecture-note">⚠️ {lecture.note}</div>}
+            <div className={`lecture-cards ${prerequisites.length ? '' : 'single'}`}>
+              {objectives.length > 0 && (
+                <div className="lecture-card">
+                  <div className="lecture-box-label">🎯 By the end, you will be able to</div>
+                  <ul className="lecture-objectives">
+                    {objectives.map((o, i) => <li key={i}>{o}</li>)}
+                  </ul>
+                </div>
+              )}
+              {prerequisites.length > 0 && (
+                <div className="lecture-card">
+                  <div className="lecture-box-label">🧭 Before we begin</div>
+                  <ul className="lecture-prereqs">
+                    {prerequisites.map((p, i) => <li key={i}>{p}</li>)}
+                  </ul>
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        {section && (
+          <>
+            <div className="lecture-kicker">Section {slide} of {sections.length}</div>
+            <h1 className="lecture-heading">{section.heading}</h1>
+            {section.definition && (
+              <div className="lecture-definition">
+                <div className="lecture-box-label">Definition</div>
+                <p>{section.definition}</p>
+              </div>
+            )}
+            <div className={`lecture-section-grid ${sideBoxes ? '' : 'single'}`}>
+              <ol className="lecture-points">
+                {(section.points || []).map((pt: string, i: number) => <li key={i}>{pt}</li>)}
+              </ol>
+              {sideBoxes && (
+                <div className="lecture-side">
+                  {section.example && (
+                    <div className="lecture-box example">
+                      <div className="lecture-box-label">💡 Example</div>
+                      <p>{section.example}</p>
+                    </div>
+                  )}
+                  {section.mistake && (
+                    <div className="lecture-box mistake">
+                      <div className="lecture-box-label">⚠️ Common mistake</div>
+                      <p>{section.mistake}</p>
+                    </div>
+                  )}
+                  {section.check && (
+                    <div className="lecture-box check">
+                      <div className="lecture-box-label">✋ Check understanding</div>
+                      <p>{section.check}</p>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+            {flow.length > 0 && (
+              <div className="lecture-flow-wrap">
+                <div className="lecture-box-label">🔀 Process flow</div>
+                <div className="lecture-flow">
+                  {flow.map((step, i) => (
+                    <span className="lecture-flow-step" key={i}>
+                      <span className="lecture-flow-box">{step}</span>
+                      {i < flow.length - 1 && <span className="lecture-flow-arrow" aria-hidden="true">→</span>}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+            {section.code && (
+              <div className="lecture-code-wrap">
+                <div className="lecture-box-label">&lt;/&gt; Code</div>
+                <pre className="lecture-code"><code>{section.code}</code></pre>
+              </div>
+            )}
+          </>
+        )}
+
+        {isSummary && (
+          <>
+            <div className="lecture-kicker">Wrapping up</div>
+            <h1 className="lecture-heading">Summary</h1>
+            {lecture.summary && <p className="lecture-summary">{lecture.summary}</p>}
+            {sections.length > 0 && (
+              <div className="lecture-card">
+                <div className="lecture-box-label">📌 What we covered</div>
+                <ol className="lecture-recap">
+                  {sections.map((sec, i) => <li key={i}>{sec.heading}</li>)}
+                </ol>
+              </div>
+            )}
+          </>
+        )}
+
+        {isQuiz && (
+          <>
+            <div className="lecture-kicker">Final check</div>
+            <h1 className="lecture-heading">📝 Quiz</h1>
+            <ol className="lecture-quiz">
+              {quiz.map((item: any, i: number) => (
+                <li key={i}>
+                  <p className="lecture-quiz-q"><span>{i + 1}.</span> {item.q}</p>
+                  {showAnswers && item.a && (
+                    <p className="lecture-answer"><b>Answer:</b> {item.a}</p>
+                  )}
+                </li>
+              ))}
+            </ol>
+            {hasAnswers && (
+              <div>
+                <button className="btn" onClick={() => setShowAnswers(!showAnswers)}>
+                  {showAnswers ? '🙈 Hide answers' : '👁 Show answers'}
+                </button>
+              </div>
+            )}
+            {lecture.homework && (
+              <div className="lecture-box homework">
+                <div className="lecture-box-label">📚 Homework</div>
+                <p>{lecture.homework}</p>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
       <div className="lecture-controls">
+        <button className="btn" disabled={isTitle} onClick={() => lectureControl('prev')}>← Previous</button>
         <button className="btn" onClick={() => lectureControl('pause')}>⏸ Pause</button>
         <button className="btn" onClick={() => lectureControl('resume')}>▶ Resume</button>
-        <button className="btn primary" onClick={() => lectureControl('next')}>Next point →</button>
+        <button className="btn primary" disabled={isQuiz} onClick={() => lectureControl('next')}>Next point →</button>
         <button className="btn" onClick={() => lectureControl('end')}>End lecture &amp; save notes</button>
       </div>
-      <p className="hint">Voice: "next point" · "pause lecture" · "resume lecture" · "end lecture". Students can ask questions in the conversation window.</p>
+      <p className="hint lecture-hint">
+        Keyboard: ← previous · → next · Esc end lecture. Voice: "next point" · "previous point" ·
+        "pause lecture" · "resume lecture" · "end lecture".
+      </p>
     </div>
   );
 }
@@ -177,7 +344,28 @@ export default function App() {
             if (msg.data?.speak && msg.data?.message) speak(msg.data.message, true);
           } else if (msg.type === 'connected') {
             store.addLog('info', `Backend event stream ready (v${msg.data?.version || '?'})`);
-          } else if (msg.type === 'event' || msg.type === 'reminder' || msg.type === 'timer' || msg.type === 'todo') {
+          } else if (msg.type === 'reminder' || msg.type === 'timer' || msg.type === 'alarm') {
+            // Time-sensitive: announce aloud (interrupting), toast and log —
+            // a silent log line is a missed reminder.
+            const label = String(msg.data?.text || msg.data?.message || msg.data?.label
+              || msg.data?.item?.text || msg.data?.item?.label || '').trim();
+            if (msg.type === 'reminder') {
+              const text = label || 'your reminder';
+              store.addLog('info', `🔔 Reminder announced: ${text}`);
+              store.toast('warning', `⏰ Reminder: ${text}`);
+              speak(`Sir, reminder: ${text}`);
+            } else if (msg.type === 'timer') {
+              const named = label && label.toLowerCase() !== 'timer';
+              store.addLog('info', `⏲ Timer finished${named ? `: ${label}` : ''}`);
+              store.toast('warning', `⏲ Timer finished${named ? `: ${label}` : ''}`);
+              speak(named ? `Sir, your timer is complete: ${label}.` : 'Sir, your timer is complete.');
+            } else {
+              const text = label || 'alarm';
+              store.addLog('info', `⏰ Alarm announced: ${text}`);
+              store.toast('warning', `⏰ Alarm: ${text}`);
+              speak(`Sir, alarm: ${text}`);
+            }
+          } else if (msg.type === 'event' || msg.type === 'todo') {
             store.addLog('info', msg.data?.message || `Event: ${msg.data?.name || JSON.stringify(msg.data).slice(0, 120)}`);
             if (msg.data?.weather) store.set({ weather: msg.data.weather });
           }
@@ -231,6 +419,12 @@ export default function App() {
     };
     boot();
     window.jarvisElectron?.onPushToTalk(() => toggleListening());
+    window.jarvisElectron?.onEmergencyStop?.(() => {
+      stopSpeaking();
+      useStore.getState().toast('warning', 'Emergency stop — desktop control halted');
+      useStore.getState().addLog('warn', '🛑 Emergency stop (hotkey)');
+      api.agentStop().catch(() => {});
+    });
     return () => { alive = false; clearTimeout(wsTimer); try { ws?.close(); } catch { /* noop */ } (boot as any).cleanup?.(); };
   }, []);
 
@@ -246,7 +440,7 @@ export default function App() {
       <header className="topbar">
         <div className="brand"><Logo />
           <div><div className="brand-name">J.A.R.V.I.S.</div>
-            <div className="brand-sub">AI DESKTOP ASSISTANT · v2.0.6 · ClickLytics</div></div>
+            <div className="brand-sub">AI DESKTOP ASSISTANT · v2.0.7 · ClickLytics</div></div>
         </div>
         <nav className="tabs">
           {(['overview', 'memory', 'activity'] as const).map((t) => (

@@ -18,3 +18,4 @@ mss==10.0.0
 piper-tts==1.4.2
 pytesseract==0.3.13
 Pillow==11.0.0
+pyautogui==0.9.54

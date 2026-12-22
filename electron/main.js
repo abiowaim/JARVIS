@@ -283,6 +283,12 @@ app.whenReady().then(async () => {
     mainWindow.webContents.send('jarvis:push-to-talk');
   });
   if (!ok) console.warn('[jarvis] Ctrl+Shift+J shortcut registration failed (already in use?)');
+  // Emergency stop for desktop control / agent tasks. Ctrl+Shift+Esc is
+  // Task Manager on Windows and may refuse registration; fall back too.
+  const stop = () => mainWindow?.webContents.send('jarvis:emergency-stop');
+  const okStop = globalShortcut.register('Control+Shift+Escape', stop);
+  const okStop2 = globalShortcut.register('Control+Alt+J', stop);
+  if (!okStop && !okStop2) console.warn('[jarvis] emergency-stop shortcut registration failed');
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
     else mainWindow?.show();

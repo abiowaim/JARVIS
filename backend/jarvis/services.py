@@ -104,7 +104,9 @@ class OllamaClient:
                               "Open Settings, AI, and I'll set it up with you."}
 
     def build_payload(self, messages: list[dict], model: str | None = None,
-                      tools: bool = False) -> dict:
+                      tools: bool = False, num_predict: int | None = None,
+                      num_ctx: int | None = None,
+                      temperature: float | None = None) -> dict:
         """Conversational payload tuned for CPU speed. No tool schema by
         default (deterministic router handles commands; tools bloat prompt
         processing), trimmed history, small context, capped output."""
@@ -115,9 +117,9 @@ class OllamaClient:
             "messages": trim_history(messages),
             "stream": True,
             "keep_alive": "60m",
-            "options": {"temperature": cfg.get("temperature", 0.7),
-                        "num_ctx": 2048,
-                        "num_predict": 120,
+            "options": {"temperature": cfg.get("temperature", 0.7) if temperature is None else temperature,
+                        "num_ctx": num_ctx or 2048,
+                        "num_predict": num_predict or 120,
                         "num_thread": physical_cores()},
         }
         if "qwen3" in chosen:  # reasoning model: no silent thinking phase
@@ -127,8 +129,8 @@ class OllamaClient:
         return payload
 
     async def chat_stream(self, messages: list[dict], model: str | None = None,
-                          tools: bool = False) -> AsyncIterator[dict]:
-        payload = self.build_payload(messages, model=model, tools=tools)
+                          tools: bool = False, **gen) -> AsyncIterator[dict]:
+        payload = self.build_payload(messages, model=model, tools=tools, **gen)
         started = time.monotonic()
         first_token_at: float | None = None
         try:
@@ -187,9 +189,9 @@ class OllamaClient:
                    "detail": "My AI engine isn't installed yet, Sir. Open Settings, AI, "
                              "and I'll set it up — commands like opening apps still work meanwhile."}
 
-    async def chat(self, messages: list[dict], model: str | None = None) -> dict:
+    async def chat(self, messages: list[dict], model: str | None = None, **gen) -> dict:
         text, error, timing = "", None, None
-        async for chunk in self.chat_stream(messages, model=model):
+        async for chunk in self.chat_stream(messages, model=model, **gen):
             if chunk["type"] == "error":
                 error = chunk["detail"]
             elif chunk["type"] == "timing":

@@ -23,54 +23,112 @@ WEEKDAYS = {"monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3,
             "friday": 4, "saturday": 5, "sunday": 6}
 
 
-def parse_meeting(text: str, now: datetime | None = None) -> dict | None:
-    """'setup meeting with Ahmed tomorrow at 5pm about admissions' ->
-    {who, when (aware local datetime), topic, duration_min}"""
-    now = now or datetime.now().astimezone()
-    low = text.lower()
-    m = re.search(r"(?:setup|set up|schedule|arrange|book)(?: a)? meeting"
-                  r"(?: with (.+?))?(?: (tomorrow|today|tonight|next \w+|\w+day))?"
-                  r"(?: at (\d{1,2})(?::(\d{2}))?\s*(am|pm)?)?"
-                  r"(?: about (.+))?$", low.strip(" .!?"))
-    if not m:
-        return None
-    who = (m.group(1) or "").strip()
-    # who may have swallowed day/time words; trim them off the end
-    who = re.sub(r"\s+(tomorrow|today|tonight|at|on)$", "", who).strip()
-    day_word, hour, minute, ampm, topic = m.group(2), m.group(3), m.group(4), m.group(5), m.group(6)
-    # Also catch "tomorrow at 5pm" anywhere if regex split differently
-    if not day_word:
-        dm = re.search(r"\b(tomorrow|today|tonight)\b", low)
-        day_word = dm.group(1) if dm else None
-    if not hour:
-        tm = re.search(r"\bat (\d{1,2})(?::(\d{2}))?\s*(am|pm)\b", low)
-        if tm:
-            hour, minute, ampm = tm.group(1), tm.group(2), tm.group(3)
-    if topic:
-        topic = topic.strip(" .")
+WORD_HOURS = {"one":1,"two":2,"three":3,"four":4,"five":5,"six":6,"seven":7,
+              "eight":8,"nine":9,"ten":10,"eleven":11,"twelve":12}
+
+
+def _extract_time(low: str):
+    """(hour, minute, ampm) from '5pm', '5:30 pm', '17:00', 'five pm', '5 o'clock'."""
+    m = re.search(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b", low)
+    if m:
+        return int(m.group(1)), int(m.group(2) or 0), m.group(3)
+    m = re.search(r"\b(1[3-9]|2[0-3]):([0-5]\d)\b", low)
+    if m:
+        return int(m.group(1)), int(m.group(2)), None
+    m = re.search(r"\b(" + "|".join(WORD_HOURS) + r")\s*(am|pm|o'clock)?\b", low)
+    if m and (m.group(2) or "at " in low):
+        return WORD_HOURS[m.group(1)], 0, m.group(2) if m.group(2) in ("am","pm") else None
+    m = re.search(r"\bat (\d{1,2})(?::(\d{2}))?\b", low)
+    if m:
+        return int(m.group(1)), int(m.group(2) or 0), None
+    return None
+
+
+def _resolve_when(low: str, now: datetime, default_hour: int = 10,
+                  evening_default: bool = True) -> datetime:
+    """Resolve day+time words in text to an aware local datetime."""
+    rel = re.search(r"\bin (\d+(?:\.\d+)?)\s*(minute|hour|day)s?\b", low)
+    if rel:
+        amount = float(rel.group(1))
+        delta = {"minute": timedelta(minutes=amount),
+                 "hour": timedelta(hours=amount),
+                 "day": timedelta(days=amount)}[rel.group(2)]
+        return now + delta
+    t = _extract_time(low)
+    hour, minute, ampm = t if t else (default_hour, 0, None)
+    if ampm == "pm" and hour < 12:
+        hour += 12
+    elif ampm == "am" and hour == 12:
+        hour = 0
+    elif not ampm and evening_default and hour < 8:
+        hour += 12  # "at 5" for meetings/alarms usually means 5 PM
+    target = now.replace(hour=hour % 24, minute=minute, second=0, microsecond=0)
+    if "tomorrow" in low or "tomorow" in low or "tommorow" in low:
+        target += timedelta(days=1)
+    elif "tonight" in low:
+        if target <= now:
+            target += timedelta(days=1)
     else:
-        tm2 = re.search(r"\babout (.+)$", low)
-        topic = tm2.group(1).strip(" .") if tm2 else ""
-    hour_i = int(hour) if hour else 10
-    minute_i = int(minute or 0)
-    if ampm:
-        if ampm == "pm" and hour_i < 12:
-            hour_i += 12
-        if ampm == "am" and hour_i == 12:
-            hour_i = 0
-    elif hour_i < 8:
-        hour_i += 12  # "at 5" for a meeting usually means 5 PM
-    target = now.replace(hour=hour_i % 24, minute=minute_i, second=0, microsecond=0)
-    if day_word == "tomorrow":
-        target += timedelta(days=1)
-    elif day_word and day_word.replace("next ", "") in WEEKDAYS:
-        want = WEEKDAYS[day_word.replace("next ", "")]
-        delta = (want - now.weekday()) % 7 or 7
-        target += timedelta(days=delta)
-    elif target <= now:
-        target += timedelta(days=1)
-    return {"who": who, "when": target, "topic": topic or "Meeting",
-            "duration_min": 60}
+        wm = re.search(r"\b(next )?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", low)
+        if wm:
+            want = WEEKDAYS[wm.group(2)]
+            delta = (want - now.weekday()) % 7
+            if delta == 0 and (wm.group(1) or target <= now):
+                delta = 7
+            target += timedelta(days=delta)
+        elif target <= now:
+            target += timedelta(days=1)
+    return target
+
+
+def parse_meeting(text: str, now: datetime | None = None) -> dict | None:
+    """Many phrasings: 'setup meeting with Ahmed tomorrow at 5pm about
+    admissions', 'schedule a meeting tomorrow 5 pm with Ahmed', 'meeting
+    with Ahmed next Monday at 17:00', 'book meeting about fees friday 11am'."""
+    now = now or datetime.now().astimezone()
+    low = " " + text.lower().strip(" .!?") + " "
+    if "meeting" not in low:
+        return None
+    if not re.search(r"\b(setup|set up|schedule|arrange|book|create|fix|plan|organize|organise)\b", low) \
+            and not re.match(r"\s*meeting\b", low):
+        return None
+    # topic: about/regarding/for <topic> at end
+    topic = ""
+    tm = re.search(r"\b(?:about|regarding|on the topic of)\s+(.+)$", low.strip())
+    if tm:
+        topic = tm.group(1).strip(" .")
+        # topic may swallow trailing day/time: "about fees friday 11am"
+        topic = re.sub(r"\s+(tomorrow|today|tonight|next\s+\w+|monday|tuesday|wednesday|thursday|friday|saturday|sunday)?\s*(at\s+)?\d{1,2}(:\d{2})?\s*(am|pm)?$", "", topic).strip()
+        topic = re.sub(r"\s+(tomorrow|today|tonight)$", "", topic).strip()
+    # who: with <name> until day/time/about/end
+    who = ""
+    wm = re.search(r"\bwith\s+([a-z][a-z .'-]*?)(?=\s+(?:tomorrow|today|tonight|next|at|on|about|regarding)\b|\s+\d|\s*$)", low)
+    if wm:
+        who = re.sub(r"\s+(tomorrow|today|tonight|at|on)$", "", wm.group(1)).strip()
+    when = _resolve_when(low, now, default_hour=10)
+    dur = re.search(r"\bfor (\d+)\s*(minute|hour)s?\b", low)
+    duration = 60
+    if dur:
+        duration = int(dur.group(1)) * (60 if dur.group(2) == "hour" else 1)
+    return {"who": who, "when": when, "topic": topic or "Meeting",
+            "duration_min": duration}
+
+
+def parse_alarm(text: str, now: datetime | None = None) -> dict | None:
+    """'set alarm for 7am', 'set an alarm tomorrow 5 pm', 'wake me at 6',
+    'alarm in 10 minutes', 'set alarm for 17:00 called class'."""
+    now = now or datetime.now().astimezone()
+    low = text.lower().strip(" .!?")
+    if not re.search(r"\b(alarm|wake me)\b", low):
+        return None
+    if re.search(r"\b(cancel|delete|remove|turn off|stop)\b", low):
+        return {"cancel": True}
+    label = ""
+    lm = re.search(r"\b(?:called|named|for)\s+(.+)$", low)
+    when = _resolve_when(low, now, default_hour=7, evening_default=False)
+    if lm and not re.search(r"\d|am|pm|tomorrow|today|minute|hour", lm.group(1)):
+        label = lm.group(1).strip(" .")
+    return {"when": when, "label": label or "Alarm"}
 
 
 def make_ics(title: str, start: datetime, duration_min: int = 60,
@@ -263,76 +321,205 @@ class TaskAgent:
                 "success": True, "action": "research", "data": {"note": item}}
 
     # -- chess ----------------------------------------------------------------
+    # Lichess first: full guest play vs computer, no login wall. chess.com
+    # is secondary (it frequently pushes sign-up). Every step is logged
+    # and spoken; failures name the exact step + next action and save a
+    # screenshot under <data_dir>/logs/.
     def start_chess(self, level: int = 3, sir: str = "Sir") -> dict:
         if not self.browser.available():
-            return {"reply": f"Browser automation isn't available in this build, {sir}.",
+            return {"reply": f"Browser automation isn't available in this build, {sir}. "
+                             "Next: update JARVIS to the latest build, then try again.",
                     "success": False, "action": "chess"}
         return self._run_background(f"chess game vs bot (level {level})",
                                     lambda: self._chess_loop(level, sir))
 
-    def _chess_loop(self, level: int, sir: str):
+    def _chess_screenshot(self) -> str | None:
+        ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+        path = Path(self.config_store.data_dir) / "logs" / f"chess-failure-{ts}.png"
+        if self.browser.screenshot(str(path)):
+            self.progress(f"Failure screenshot saved: {path}")
+            return str(path)
+        self.progress("Could not save a failure screenshot.")
+        return None
+
+    def _chess_fail(self, step: str, site: str, reason: str, sir: str,
+                    next_hint: str):
+        """Screenshot + spoken exact-step failure. Always returns None."""
+        self._chess_screenshot()
+        self.progress(f"I failed at {step} on {site} because {reason}, {sir}. "
+                      f"Next: {next_hint}", speak=True)
+        return None
+
+    def _wait_for_pieces(self, min_pieces: int = 2, timeout_s: float = 20.0):
+        deadline = time.time() + timeout_s
+        pieces: list[dict] = []
+        while time.time() < deadline and not self._cancel.is_set():
+            try:
+                pieces = self.browser.read_board_pieces()
+            except Exception as exc:  # noqa: BLE001
+                self.progress(f"Reading the board failed: {exc}")
+                return []
+            if len(pieces) >= min_pieces:
+                return pieces
+            time.sleep(1.0)
+        return pieces
+
+    def _game_started(self) -> bool:
+        """A setup page also shows 32 preview pieces, so 'board visible'
+        is not 'game started'. Look for in-game markers instead."""
+        url = self.browser.page_url()
+        # lichess game URL: lichess.org/<8-char id>[/white|black]
+        if re.search(r"lichess\.org/[A-Za-z0-9]{8}(/|$)", url):
+            return True
+        text = self.browser.page_text(3000).lower()
+        return any(marker in text for marker in (
+            "resign", "abort game", "offer draw", "your turn",
+            "white to move", "black to move", "game over"))
+
+    def _start_game_on_site(self, name: str, urls: tuple[str, ...],
+                            level: int, sir: str) -> list[dict] | None:
+        """Open site, click through setup. Returns starting pieces, or
+        None after logging why (caller falls through to the next site)."""
         browser = self.browser
-        site = None
-        for name, url in (("chess.com", "https://www.chess.com/play/computer"),
-                          ("lichess", "https://lichess.org/play/computer")):
+        opened = False
+        last_err = ""
+        for url in urls:
+            self.progress(f"Opening {name} ({url})…", speak=True)
             try:
                 browser.goto(url)
                 browser.ensure_page().wait_for_timeout(2500)
-                text = browser.page_text(2000).lower()
-                if "log in" in text and "play" not in text:
-                    self.progress(f"{name} wants a login — trying the next site.")
-                    continue
-                site = name
+                opened = True
                 break
             except Exception as exc:  # noqa: BLE001
-                self.progress(f"Couldn't open {name}: {exc}")
-        if not site:
-            self.progress("Couldn't open a chess site, Sir. Check the connection "
-                          "and say 'play chess' again.", speak=True)
-            return
-        self.progress(f"Playing on {site} against the bot, level {level}.", speak=True)
-        # Start the game: click through common start buttons / level picker.
-        for _ in range(3):
-            if browser.click_text("Play", "New Game", "Start Game", "Play vs Computer",
-                                  "Play Computer", timeout_ms=2500):
-                browser.ensure_page().wait_for_timeout(1500)
-            pieces = browser.read_board_pieces()
-            if len(pieces) >= 30:
-                break
-        # Level selection (lichess shows levels 1-8; chess.com bots vary)
-        browser.click_text(f"Level {level}", str(level), timeout_ms=1500)
-        browser.click_text("Play", "Start", timeout_ms=2000)
-        browser.ensure_page().wait_for_timeout(2000)
+                last_err = str(exc)
+                self.progress(f"Couldn't open {url}: {exc}")
+        if not opened:
+            self.progress(f"Couldn't open {name}: {last_err}")
+            return None
+        # Cookie/consent banners first, they swallow clicks.
+        browser.click_text("Accept all", "Accept", "Allow all", "I agree",
+                           timeout_ms=1200)
+        text = browser.page_text(2000).lower()
+        if name == "chess.com" and ("sign up" in text or "log in" in text) \
+                and "play vs computer" not in text and "new game" not in text:
+            self.progress("chess.com is showing a login/sign-up wall.")
+            return None
 
+        self.progress(f"Choosing level {level} and starting the game on {name}…",
+                      speak=True)
+        # One click per round, re-checking state: setup pages show level,
+        # colour and Play in varying order; clicking everything blindly
+        # can start the wrong game or navigate away.
+        click_plan = [
+            (f"Level {level}",),
+            ("White", "Play as White"),
+            ("Play vs Computer", "Play Computer", "New game", "New Game"),
+            ("Play", "Start Game", "Start"),
+            (f"Level {level}", str(level)),
+            ("Play", "Start", "New game", "New Game"),
+        ]
+        for step_no, texts in enumerate(click_plan, 1):
+            if self._cancel.is_set():
+                return None
+            if self._game_started():
+                break
+            clicked = browser.click_text(*texts, timeout_ms=2000)
+            self.progress(f"Start step {step_no} on {name}: "
+                          f"{'clicked ' + '/'.join(texts) if clicked else 'no ' + '/'.join(texts) + ' button found'}")
+            browser.ensure_page().wait_for_timeout(1500)
+        pieces = self._wait_for_pieces(min_pieces=30, timeout_s=15)
+        if len(pieces) >= 30 and self._game_started():
+            self.progress(f"Board found on {name} — game is live "
+                          f"({len(pieces)} pieces).", speak=True)
+            return pieces
+        if len(pieces) >= 30:
+            # Board full but no in-game markers: could be a started game
+            # whose markers we don't know, or a stuck setup preview.
+            # Give it one last Play click, then trust the board.
+            browser.click_text("Play", "Start", timeout_ms=1500)
+            browser.ensure_page().wait_for_timeout(1500)
+            pieces = self._wait_for_pieces(min_pieces=30, timeout_s=8)
+            if len(pieces) >= 30:
+                self.progress(f"Board found on {name} ({len(pieces)} pieces); "
+                              "no in-game markers seen, proceeding anyway.",
+                              speak=True)
+                return pieces
+        self.progress(f"No started game on {name} "
+                      f"(pieces visible: {len(pieces)}).")
+        return None
+
+    def _move_reflected(self, expected: chess.Board, pieces: list[dict]) -> bool:
+        """True if the site board matches `expected` (our move landed),
+        or matches expected + a legal bot reply (bot already moved)."""
+        observed = placement_to_board(pieces)
+        if observed is None:
+            return False
+        if observed.board_fen() == expected.board_fen():
+            return True
+        return infer_opponent_move(expected, pieces) is not None
+
+    def _chess_loop(self, level: int, sir: str):
+        browser = self.browser
+        sites = (("lichess", ("https://lichess.org/play/computer",
+                               "https://lichess.org/setup/ai")),
+                 ("chess.com", ("https://www.chess.com/play/computer",)))
+        site, pieces, failures = None, None, []
+        for name, urls in sites:
+            if self._cancel.is_set():
+                return
+            try:
+                pieces = self._start_game_on_site(name, urls, level, sir)
+            except Exception as exc:  # noqa: BLE001
+                self.logger.exception("chess start failed on %s", name)
+                pieces = None
+                failures.append(f"{name}: {exc}")
+                self.progress(f"Starting on {name} hit a problem: {exc}")
+            if pieces:
+                site = name
+                break
+            failures.append(f"{name}: game did not start")
+            if name == "lichess":
+                self.progress("Lichess didn't start — trying chess.com instead, "
+                              f"{sir}.", speak=True)
+        if not site:
+            self._chess_fail(
+                "starting the game", "lichess and chess.com",
+                "; ".join(failures) or "no board appeared",
+                sir, "check the browser window I opened — clear any popup "
+                     "or login prompt — then say 'play chess' again. "
+                     "The screenshot in the logs folder shows what I saw.")
+            return
+
+        box = None
+        try:
+            box = browser.board_box()
+        except Exception:  # noqa: BLE001
+            pass
+        our_color = chess.BLACK if (box and box.get("flipped")) else chess.WHITE
+        self.progress(f"Playing on {site} as "
+                      f"{'Black' if our_color == chess.BLACK else 'White'} "
+                      f"against the bot, level {level}.", speak=True)
         board = chess.Board()
         depth = 2 if level <= 2 else 3
         move_no = 0
         while not self._cancel.is_set() and not board.is_game_over():
-            pieces = browser.read_board_pieces()
+            pieces = self._wait_for_pieces(min_pieces=2, timeout_s=30)
             if len(pieces) < 2:
-                self.progress("I can't see the board — if a login or popup is "
-                              "showing, please clear it; I'll keep watching.", speak=True)
-                for _ in range(15):
-                    if self._cancel.is_set():
-                        return
-                    time.sleep(2)
-                    pieces = browser.read_board_pieces()
-                    if len(pieces) >= 2:
-                        break
-                if len(pieces) < 2:
-                    self.progress("Still no board visible, Sir — stopping the chess task.",
-                                  speak=True)
-                    return
+                self._chess_fail(
+                    "reading the board", site,
+                    "no pieces are visible (a login or popup may be covering it)",
+                    sir, "clear whatever is covering the board in the browser "
+                         "window, then say 'play chess' again.")
+                return
             observed = placement_to_board(pieces)
             if observed is not None and observed.board_fen() != board.board_fen():
-                # Opponent (or the site) moved: infer it.
                 move = infer_opponent_move(board, pieces)
                 if move is None:
-                    # Maybe it's our move already reflected, or a fresh game.
                     if observed.board_fen() == chess.Board().board_fen():
                         board = chess.Board()
+                        self.progress("Fresh board detected — new game.")
                     else:
-                        time.sleep(1.5)
+                        time.sleep(1.5)  # mid-animation / partial read
                         continue
                 else:
                     san = describe_move(board, move)
@@ -340,19 +527,49 @@ class TaskAgent:
                     self.progress(f"Bot played {san}.")
                     if board.is_game_over():
                         break
-            if board.turn != chess.WHITE:
+            if board.turn != our_color:
                 time.sleep(1.0)
                 continue
             move = choose_move(board, Path(self.config_store.data_dir), depth=depth)
             if move is None:
                 break
             san = describe_move(board, move)
-            if not browser.play_move(move.uci()):
-                self.progress("I couldn't click that move on the board, Sir.", speak=True)
+            expected = board.copy()
+            expected.push(move)
+            self.progress(f"Playing {san}…")
+            landed = False
+            for attempt, how in ((1, "click"), (2, "drag")):
+                try:
+                    ok = (browser.play_move(move.uci()) if how == "click"
+                          else browser.drag_move(move.uci()))
+                except Exception as exc:  # noqa: BLE001
+                    self.progress(f"Move attempt {attempt} ({how}) errored: {exc}")
+                    ok = False
+                if not ok:
+                    continue
+                for _ in range(6):  # bot may reply within this window too
+                    time.sleep(0.6)
+                    if self._move_reflected(expected,
+                                            browser.read_board_pieces()):
+                        landed = True
+                        break
+                if landed:
+                    break
+                self.progress(f"{san} didn't register via {how}"
+                              + (" — retrying with a drag." if how == "click"
+                                 else "."))
+            if not landed:
+                self._chess_fail(
+                    f"playing my move {san}", site,
+                    "the board did not change after both click-click and drag",
+                    sir, "click the move yourself in the browser window, or "
+                         "say 'play chess' to restart. The screenshot in the "
+                         "logs folder shows the board I saw.")
                 return
-            board.push(move)
+            board = expected
             move_no += 1
-            self.progress(f"I played {san}.", speak=(move_no % 4 == 1))
+            self.progress(f"I played {san}.", speak=True)
             time.sleep(1.2)
         result = board.result() if board.is_game_over() else "stopped"
-        self.progress(f"Chess game {result}, Sir. Board stays open for you.", speak=True)
+        self.progress(f"Chess game {result}, {sir}. Board stays open for you.",
+                      speak=True)

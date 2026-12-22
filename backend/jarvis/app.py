@@ -28,7 +28,7 @@ from .lecture import generate_lecture, save_lecture_notes
 from .screen import ScreenService
 from .voice import VoiceService
 
-VERSION = "2.0.6"
+VERSION = "2.0.7"
 
 
 class CommandRequest(BaseModel):
@@ -94,8 +94,15 @@ def create_app(data_dir: str | Path | None = None, token: str | None = None,
     vision = VisionService(hub, logger)
     agent = TaskAgent(db, config_store, hub, ollama, logger)
     screen = ScreenService(config_store, hub, ollama, logger)
+    desktop = None
+    try:
+        from .desktop import DesktopController
+        desktop = DesktopController(logger, hub=hub, config_store=config_store)
+        agent.desktop = desktop  # chess/meeting on HIS screen with HIS mouse
+    except Exception:  # noqa: BLE001 - desktop control degrades gracefully
+        logger.exception("desktop controller unavailable")
     router = CommandRouter(db, config_store, hub, ollama, weather, logger,
-                           agent=agent, screen=screen)
+                           agent=agent, screen=screen, desktop=desktop)
     auth_token = token or secrets.token_urlsafe(24)
 
     async def reminder_checker():
@@ -470,12 +477,20 @@ def create_app(data_dir: str | Path | None = None, token: str | None = None,
     # ---- agent / screen / lecture ------------------------------------------
     @app.post("/api/agent/stop")
     async def agent_stop():
-        return {"success": agent.cancel(), "task": agent.running_task}
+        stopped = agent.cancel()
+        if desktop is not None:
+            try:
+                desktop.stop()
+                stopped = True
+            except Exception:  # noqa: BLE001
+                pass
+        return {"success": stopped, "task": agent.running_task}
 
     @app.get("/api/agent/status")
     async def agent_status():
         return {"running_task": agent.running_task,
                 "browser_available": agent.browser.available(),
+                "desktop": desktop.status() if desktop is not None else {"available": False},
                 "screen_watch": screen.enabled()}
 
     @app.post("/api/screen/describe")

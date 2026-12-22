@@ -103,6 +103,30 @@ for _pkg in ("faster_whisper", "ctranslate2", "onnxruntime", "av", "tokenizers",
     except Exception:
         pass
 
+# Desktop control + browser agent + screen/OCR stack (requirements.txt):
+# pyautogui (mouse/keyboard; pulls pymsgbox/pytweening/pygetwindow/pyrect/
+# pyscreeze/pyperclip/mouseinfo), playwright (its driver/ folder ships a
+# node.exe + driver JS that import analysis never sees — collect_data_files
+# is what bundles it), mss (screenshot DLLs), pytesseract (pure Python; the
+# tesseract *binary* is external and OCR degrades to vision without it),
+# PIL (imaging DLLs). All guarded: a missing piece degrades that feature
+# at runtime, never fails packaging.
+for _pkg in ("pyautogui", "pymsgbox", "pytweening", "pygetwindow", "pyrect",
+             "pyscreeze", "pyperclip", "mouseinfo",
+             "playwright", "mss", "pytesseract", "PIL"):
+    try:
+        binaries += collect_dynamic_libs(_pkg)
+    except Exception:
+        pass
+    try:
+        datas += collect_data_files(_pkg)
+    except Exception:
+        pass
+    try:
+        hiddenimports += collect_submodules(_pkg)
+    except Exception:
+        pass
+
 # Optional packages: bundle their data files (models, .tflite graphs, DLLs)
 # only when present. Guarded so packaging succeeds without them.
 for _pkg in ("mediapipe", "cv2", "openwakeword", "piper", "numpy"):

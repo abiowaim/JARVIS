@@ -99,6 +99,7 @@ export async function sendCommand(raw: string, confirm = false): Promise<void> {
   const lectureMatch = text.match(/^(?:explain|teach|lecture on|start lecture(?: on)?)\s+(.+?)(?:\s+to (?:my )?(?:students|class))?$/i);
   if (lectureMatch && !confirm) { await startLecture(lectureMatch[1].trim()); return; }
   if (/^(next point|next section|continue lecture)$/i.test(text)) { lectureControl('next'); s.set({ aiState: 'idle' }); return; }
+  if (/^(previous point|previous section|go back)$/i.test(text) && S().lecture) { lectureControl('prev'); s.set({ aiState: 'idle' }); return; }
   if (/^(pause lecture|pause the lecture)$/i.test(text)) { lectureControl('pause'); s.set({ aiState: 'idle' }); return; }
   if (/^(resume lecture|continue)$/i.test(text) && S().lecture) { lectureControl('resume'); return; }
   if (/^(end lecture|stop lecture|finish lecture)$/i.test(text)) { lectureControl('end'); s.set({ aiState: 'idle' }); return; }
@@ -389,53 +390,156 @@ export async function refreshStatuses() {
 }
 
 // ---- Lecture Mode (teacher) ---------------------------------------------
+// Slide model (lectureIndex): 0 = title/hook/objectives, 1..N = sections,
+// N+1 = summary, N+2 = quiz & homework. Delivery is spoken at a measured
+// teaching pace; quiz answers are never spoken (board hides them too).
+const LECTURE_RATE = 0.95;
+
+const asSentence = (t: string) => {
+  const s = String(t || '').trim();
+  return s && !/[.!?…]["']?$/.test(s) ? `${s}.` : s;
+};
+
+/** speak() truncates at 600 chars, so long lecture scripts are chunked on
+ *  sentence boundaries and queued — the class hears the whole section. */
+function speakLecture(text: string, queueFirst = false) {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (!clean) return;
+  const sentences = clean.match(/[^.!?]+[.!?]+["']?\s*|[^.!?]+$/g) || [clean];
+  const chunks: string[] = [];
+  let cur = '';
+  for (const sent of sentences) {
+    if (sent.length > 520) {
+      if (cur.trim()) { chunks.push(cur.trim()); cur = ''; }
+      let rest = sent.trim();
+      while (rest.length > 520) {
+        const cut = rest.lastIndexOf(' ', 520);
+        const at = cut > 200 ? cut : 520;
+        chunks.push(rest.slice(0, at).trim());
+        rest = rest.slice(at).trim();
+      }
+      cur = rest;
+    } else if (cur && (cur + sent).length > 520) {
+      chunks.push(cur.trim());
+      cur = sent;
+    } else {
+      cur += sent;
+    }
+  }
+  if (cur.trim()) chunks.push(cur.trim());
+  chunks.forEach((chunk, i) => speak(chunk, i > 0 || queueFirst, LECTURE_RATE));
+}
+
+const quizQuestion = (item: any): string =>
+  (typeof item === 'string' ? item : String(item?.q || item?.question || '')).trim();
+
 export async function startLecture(topic: string) {
   const s = S();
   s.set({ aiState: 'thinking' });
   s.addLog('info', `Preparing lecture: ${topic}`);
+  s.toast('info', 'Preparing your lecture, Sir…');
+  speak('Preparing your lecture, Sir…');
   try {
     const res: any = await api.lectureGenerate(topic);
-    const lecture = res.lecture;
+    const lecture = res?.lecture;
+    if (!lecture) throw new Error('backend returned no lecture');
     s.set({ lecture, lectureIndex: 0, lecturePlaying: true, aiState: 'idle' });
-    s.addMessage('jarvis', `Lecture ready: ${lecture.topic}. Objectives: ${(lecture.objectives || []).join('; ')}`);
-    speakLectureSection(0);
+    s.addMessage('jarvis',
+      `Lecture ready: ${lecture.topic} (${(lecture.sections || []).length} sections). ` +
+      `Objectives: ${(lecture.objectives || []).join('; ')}`);
+    if (lecture.note) {
+      // Honesty first: template fallback is announced, not passed off as AI.
+      s.toast('warning', lecture.note);
+      s.addMessage('jarvis', lecture.note);
+      speak(lecture.note, false, LECTURE_RATE);
+      speakLectureSection(0, true); // hook queues after the note
+    } else {
+      speakLectureSection(0);
+    }
   } catch (e: any) {
     s.toast('error', `Lecture failed: ${errMsg(e)}`);
+    speak('Sorry, Sir, I could not prepare the lecture. Please check the AI engine and try again.');
     s.set({ aiState: 'error' });
     setTimeout(() => S().set({ aiState: 'idle' }), 2600);
   }
 }
 
-export function speakLectureSection(index: number) {
+export function speakLectureSection(index: number, queueFirst = false) {
   const { lecture } = S();
   if (!lecture) return;
-  const sections = lecture.sections || [];
-  if (index >= sections.length) {
-    const closing = `To summarise: ${lecture.summary || ''} Now three questions for the class. `
-      + (lecture.quiz || []).map((q: string, i: number) => `Question ${i + 1}: ${q}`).join(' ');
-    S().set({ lectureIndex: index, lecturePlaying: false });
-    S().addMessage('jarvis', closing);
-    speak(closing, false, 0.95);
-    return;
+  const sections: any[] = lecture.sections || [];
+  const totalSlides = sections.length + 3; // title + sections + summary + quiz
+  const slide = Math.min(Math.max(index, 0), totalSlides - 1);
+  S().set({ lectureIndex: slide, lecturePlaying: true });
+
+  let script = '';
+  if (slide === 0) {
+    // Title slide: hook first, then objectives and prerequisites.
+    const parts = [lecture.hook
+      ? asSentence(lecture.hook)
+      : `Assalam o alaikum, students. Today we will learn ${lecture.topic}.`];
+    if ((lecture.objectives || []).length) {
+      parts.push(`By the end of this lecture, you will be able to: ${lecture.objectives.join('; ')}.`);
+    }
+    if ((lecture.prerequisites || []).length) {
+      parts.push(`This lecture builds on: ${lecture.prerequisites.join('; ')}.`);
+    }
+    parts.push('Notebooks ready, students. Let us begin.');
+    script = parts.join(' ');
+  } else if (slide <= sections.length) {
+    const i = slide - 1;
+    const section = sections[i];
+    const transitions = [
+      `Let us begin with section 1 of ${sections.length}: ${section.heading}.`,
+      `Now, students, note this point. Section ${i + 1} of ${sections.length}: ${section.heading}.`,
+      `Moving on to section ${i + 1} of ${sections.length}: ${section.heading}.`,
+      `Next, section ${i + 1} of ${sections.length}: ${section.heading}.`,
+    ];
+    const parts = [i === 0 ? transitions[0] : transitions[1 + ((i - 1) % 3)]];
+    if (section.definition) parts.push(`Definition: ${asSentence(section.definition)}`);
+    // The title slide already greeted the class — drop a repeated greeting.
+    const spoken = String(section.spoken || '').trim()
+      .replace(/^(assalam[^.!?]*|hello[^.!?]*|good (morning|afternoon|evening)[^.!?]*|welcome[^.!?]*)[.!?]\s*/i, '');
+    parts.push(spoken || (section.points || []).map(asSentence).join(' '));
+    if (section.check) parts.push(`Quick check, students: ${asSentence(section.check)} Think for a moment before you answer.`);
+    script = parts.filter(Boolean).join(' ');
+  } else if (slide === sections.length + 1) {
+    const headings = sections.map((sec) => sec.heading).filter(Boolean);
+    script = `To summarise today's lecture on ${lecture.topic}. ${asSentence(lecture.summary || '')}` +
+      (headings.length ? ` In this lecture we covered: ${headings.join(', ')}.` : '');
+  } else {
+    // Quiz slide: questions only — answers stay hidden on the board.
+    const questions: string[] = (lecture.quiz || []).map(quizQuestion).filter(Boolean);
+    const parts = ['Now, a short quiz. Write your answers in your notebooks.'];
+    questions.forEach((q, i) => parts.push(`Question ${i + 1}: ${asSentence(q)}`));
+    if (lecture.homework) parts.push(`And your homework: ${asSentence(lecture.homework)}`);
+    parts.push('That concludes today\'s lecture. Well done, students.');
+    script = parts.join(' ');
   }
-  S().set({ lectureIndex: index, lecturePlaying: true });
-  const section = sections[index];
-  speak(`${section.heading}. ${section.spoken || (section.points || []).join('. ')}`, false, 0.95);
+  speakLecture(script, queueFirst);
 }
 
-export function lectureControl(cmd: 'next' | 'pause' | 'resume' | 'end') {
+export function lectureControl(cmd: 'next' | 'prev' | 'pause' | 'resume' | 'end') {
   const s = S();
   if (!s.lecture) return;
-  if (cmd === 'next') { stopSpeaking(); speakLectureSection(s.lectureIndex + 1); }
-  else if (cmd === 'pause') { stopSpeaking(); s.set({ lecturePlaying: false }); }
+  const totalSlides = (s.lecture.sections || []).length + 3;
+  if (cmd === 'next') {
+    if (s.lectureIndex >= totalSlides - 1) { s.addLog('info', 'Lecture: already on the final slide'); return; }
+    stopSpeaking();
+    speakLectureSection(s.lectureIndex + 1);
+  } else if (cmd === 'prev') {
+    if (s.lectureIndex <= 0) { s.addLog('info', 'Lecture: already on the first slide'); return; }
+    stopSpeaking();
+    speakLectureSection(s.lectureIndex - 1);
+  } else if (cmd === 'pause') { stopSpeaking(); s.set({ lecturePlaying: false }); }
   else if (cmd === 'resume') speakLectureSection(s.lectureIndex);
   else if (cmd === 'end') {
     stopSpeaking();
     const lecture = s.lecture;
-    s.set({ lecture: null, lecturePlaying: false });
+    s.set({ lecture: null, lectureIndex: 0, lecturePlaying: false });
     api.lectureSave(lecture)
       .then((r: any) => s.toast('success', `Lecture notes saved: ${r.path}`))
       .catch((e: any) => s.toast('error', `Could not save lecture notes: ${errMsg(e)}`));
-    speak('Lecture ended, Sir. Notes saved in your Documents.', false, 0.95);
+    speak('Lecture ended, Sir. Notes saved in your Documents.', false, LECTURE_RATE);
   }
 }
