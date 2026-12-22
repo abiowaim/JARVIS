@@ -17,14 +17,15 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import platform_auto
+from .accounts import load_password, password_storage_kind, store_password
 from .commands import CommandRouter
 from .diagnostics import run_diagnostics
-from .services import RECOMMENDED_MODEL, TOOL_SCHEMA, OllamaClient, WeatherService
+from .services import FAST_MODEL, RECOMMENDED_MODEL, TOOL_SCHEMA, ULTRA_FAST_MODEL, OllamaClient, WeatherService
 from .state import ConfigStore, Database, EventHub, default_data_dir, setup_logging, telemetry
 from .vision import VisionService, classify_gesture, vision_status
 from .voice import VoiceService
 
-VERSION = "2.0.3"
+VERSION = "2.0.4"
 
 
 class CommandRequest(BaseModel):
@@ -165,9 +166,58 @@ def create_app(data_dir: str | Path | None = None, token: str | None = None,
 
     @app.put("/api/config")
     async def put_config(patch: dict):
-        updated = config_store.update(patch or {})
+        patch = dict(patch or {})
+        acc = patch.get("accounts")
+        if isinstance(acc, dict) and "email_password" in acc:
+            pw = str(acc.pop("email_password") or "")
+            address = str(acc.get("email_address")
+                          or config_store.get().get("accounts", {}).get("email_address") or "")
+            if pw and pw != "********":
+                # Prefer Windows Credential Manager; config only as fallback.
+                if store_password(address, pw) == "config":
+                    acc["email_password"] = pw
+                else:
+                    acc["email_password"] = ""
+            # empty/masked password in a settings save never erases the stored one
+        updated = config_store.update(patch)
         hub.publish("config", {"updated": True})
         return updated
+
+    # ---- accounts (email + contacts) ---------------------------------------
+    @app.get("/api/accounts")
+    async def get_accounts():
+        cfg = config_store.get()
+        acc = dict(cfg.get("accounts", {}))
+        address = str(acc.get("email_address") or "")
+        acc.pop("email_password", None)
+        return {"accounts": acc, "contacts": cfg.get("contacts", []),
+                "has_password": bool(load_password(address, cfg)),
+                "password_storage": password_storage_kind()}
+
+    @app.put("/api/accounts")
+    async def put_accounts(payload: dict):
+        payload = payload or {}
+        acc = dict(payload.get("accounts") or {})
+        pw = str(acc.pop("email_password", "") or "")
+        address = str(acc.get("email_address")
+                      or config_store.get().get("accounts", {}).get("email_address") or "")
+        storage = password_storage_kind()
+        if pw and pw != "********":
+            storage = store_password(address, pw)
+            acc["email_password"] = pw if storage == "config" else ""
+        patch: dict = {}
+        if acc:
+            patch["accounts"] = acc
+        if isinstance(payload.get("contacts"), list):
+            patch["contacts"] = [
+                {"name": str(c.get("name", "")).strip(),
+                 "email": str(c.get("email", "")).strip(),
+                 "phone": str(c.get("phone", "")).strip()}
+                for c in payload["contacts"] if isinstance(c, dict) and str(c.get("name", "")).strip()]
+        if patch:
+            config_store.update(patch)
+        hub.publish("config", {"updated": True})
+        return await get_accounts()
 
     # ---- generic CRUD -------------------------------------------------------
     def crud_routes(prefix: str, table: str, model, fields: tuple[str, ...]):
@@ -253,6 +303,11 @@ def create_app(data_dir: str | Path | None = None, token: str | None = None,
             async for chunk in ollama.chat_stream(messages, model=payload.model, tools=payload.tools):
                 if chunk["type"] == "token" and chunk.get("content"):
                     hub.publish("assistant_token", {"content": chunk["content"]})
+                if chunk["type"] == "timing":
+                    tps = chunk.get("tokens_per_second")
+                    hub.publish("log", {"level": "info", "message":
+                        f"AI ({chunk.get('model')}): first token {chunk.get('first_token_seconds')}s, "
+                        f"total {chunk.get('total_seconds')}s" + (f", {tps} tok/s" if tps else "")})
                 yield f"data: {json.dumps(chunk)}\n\n"
             yield "data: [DONE]\n\n"
 
@@ -424,7 +479,11 @@ def create_app(data_dir: str | Path | None = None, token: str | None = None,
             "hardware": {"ram_total_gb": round(vm.total / 1e9, 1), "cpu_count": psutil.cpu_count(),
                          "disk_free_gb": round(disk.free / 1e9, 1)},
             "ollama_present": ai["available"], "model_present": ai["model_present"],
-            "default_model": ai["default_model"], "voice": voice.status(), "vision": vision_status(),
+            "default_model": ai["default_model"], "recommended_model": RECOMMENDED_MODEL,
+            "fast_model": FAST_MODEL, "ultra_fast_model": ULTRA_FAST_MODEL,
+            "fast_model_installed": ai.get("fast_model_installed", False),
+            "slow_model": ai.get("slow_model", False),
+            "voice": voice.status(), "vision": vision_status(),
         }
 
     @app.post("/api/setup/complete")

@@ -3,7 +3,7 @@ import {
   X, Settings as SettingsIcon, Cpu, Mic, Camera, Palette, Shield, Wrench, User,
   AppWindow, Zap, Music, Trash2, Download, CheckCircle2, AlertTriangle, Loader2,
   Play, Pause, SkipBack, SkipForward, Volume2, VolumeX, Globe, Code2, FileText,
-  FolderOpen, Calculator, Terminal, MonitorCog,
+  FolderOpen, Calculator, Terminal, MonitorCog, Mail, Plus,
 } from 'lucide-react';
 import { useStore } from '../store/store';
 import { api, errMsg } from '../lib/api';
@@ -51,6 +51,17 @@ export function SettingsModal() {
   const [diagBusy, setDiagBusy] = useState(false);
   const [aiBusy, setAiBusy] = useState('');
   const downloads = useStore((s) => s.downloads);
+  const [accounts, setAccounts] = useState<any>(null);
+  const [contacts, setContacts] = useState<any[]>([]);
+  const [accBusy, setAccBusy] = useState(false);
+  useEffect(() => {
+    if (open && section === 'accounts' && accounts === null) {
+      api.getAccounts().then((r: any) => {
+        setAccounts({ ...(r.accounts || {}), email_password: '', has_password: r.has_password, password_storage: r.password_storage });
+        setContacts(r.contacts || []);
+      }).catch((e: any) => toast('error', `Could not load accounts: ${errMsg(e)}`));
+    }
+  }, [open, section]);
 
   useEffect(() => { if (open) setDraft(config || {}); }, [open, config]);
   if (!open) return null;
@@ -81,7 +92,7 @@ export function SettingsModal() {
     finally { setDiagBusy(false); }
   };
   const sections = [
-    ['general', User, 'General'], ['ai', Cpu, 'AI'], ['voice', Mic, 'Voice'],
+    ['general', User, 'General'], ['ai', Cpu, 'AI'], ['accounts', Mail, 'Accounts'], ['voice', Mic, 'Voice'],
     ['camera', Camera, 'Camera'], ['appearance', Palette, 'Appearance'],
     ['privacy', Shield, 'Privacy'], ['advanced', Wrench, 'Advanced'],
   ] as const;
@@ -136,10 +147,20 @@ export function SettingsModal() {
                   finally { setAiBusy(''); }
                 }}>{aiBusy === 'pull' ? <Loader2 size={14} className="spin" /> : <Download size={14} />} Download model ({g('ai.model', aiStatus?.default_model)})</button>
               )}
-              <Field label="Model" hint="qwen2.5:3b-instruct is fastest on typical laptops; qwen3.5:4b is smarter but slower">
+              {aiStatus?.slow_model && !aiStatus?.fast_model_installed && (
+                <button className="btn primary" disabled={aiBusy === 'fast'} onClick={async () => {
+                  setAiBusy('fast');
+                  try {
+                    await api.downloadModel(aiStatus.fast_model || 'qwen2.5:3b-instruct');
+                    toast('info', 'Fast model downloading (1.9GB) — JARVIS switches to it automatically when ready.');
+                  } catch (e: any) { toast('error', `Download failed: ${errMsg(e)}`); }
+                  finally { setAiBusy(''); }
+                }}><Zap size={14} /> Switch to fast model (download 1.9GB) — replies in seconds, not 20s</button>
+              )}
+              <Field label="Model" hint="qwen2.5:3b-instruct = fast; qwen2.5:1.5b-instruct = ultra-fast; qwen3.5:4b = smarter but slow on CPU">
                 <select value={g('ai.model', aiStatus?.current_model || aiStatus?.default_model || 'qwen2.5:3b-instruct')} onChange={(e) => put('ai.model', e.target.value)}>
                   {Array.from(new Set([g('ai.model', aiStatus?.default_model || 'qwen2.5:3b-instruct'),
-                    'qwen2.5:3b-instruct', 'qwen3.5:4b', ...models].filter(Boolean)))
+                    'qwen2.5:3b-instruct', 'qwen2.5:1.5b-instruct', 'qwen3.5:4b', ...models].filter(Boolean)))
                     .map((m) => <option key={m} value={m}>{m}{models.includes(m) ? ' (installed)' : ''}</option>)}
                 </select>
               </Field>
@@ -156,6 +177,61 @@ export function SettingsModal() {
               </Field>
               <Field label="Ollama URL"><input value={g('ai.ollama_url', 'http://127.0.0.1:11434')} onChange={(e) => put('ai.ollama_url', e.target.value)} /></Field>
               <Field label="System prompt"><textarea rows={4} value={g('ai.system_prompt', '')} onChange={(e) => put('ai.system_prompt', e.target.value)} placeholder="You are JARVIS…" /></Field>
+            </>}
+            {section === 'accounts' && <>
+              <p className="hint">Connect email so JARVIS can read your inbox and send mail for you.
+                Gmail needs an <b>app password</b> (not your normal password): create one at
+                myaccount.google.com/apppasswords. The password stays on this machine
+                {accounts?.password_storage === 'keyring' ? ' in Windows Credential Manager' : ' in the local config file'}.</p>
+              {!accounts && <p className="hint">Loading…</p>}
+              {accounts && <>
+                <Field label="Email address"><input value={accounts.email_address || ''} placeholder="you@gmail.com"
+                  onChange={(e) => setAccounts({ ...accounts, email_address: e.target.value })} /></Field>
+                <Field label="App password"><input type="password" value={accounts.email_password || ''}
+                  placeholder={accounts.has_password ? '•••••••• (saved — type to replace)' : '16-character app password'}
+                  onChange={(e) => setAccounts({ ...accounts, email_password: e.target.value })} /></Field>
+                <Field label="IMAP host"><input value={accounts.imap_host || 'imap.gmail.com'}
+                  onChange={(e) => setAccounts({ ...accounts, imap_host: e.target.value })} /></Field>
+                <Field label="SMTP host"><input value={accounts.smtp_host || 'smtp.gmail.com'}
+                  onChange={(e) => setAccounts({ ...accounts, smtp_host: e.target.value })} /></Field>
+                <Field label="Calls open" hint="JARVIS opens the call screen; you tap call — it cannot place calls itself">
+                  <select value={accounts.call_preference || 'whatsapp'}
+                    onChange={(e) => setAccounts({ ...accounts, call_preference: e.target.value })}>
+                    <option value="whatsapp">WhatsApp</option>
+                    <option value="tel">Phone dialler (tel:)</option>
+                  </select>
+                </Field>
+                <h3>Contacts</h3>
+                <p className="hint">Used by "email Ahmed saying…", "message Ahmed on WhatsApp saying…", "call Ahmed".
+                  Phone with country code, e.g. +92 345 1234567.</p>
+                {contacts.map((c, i) => (
+                  <div key={i} className="inline-form">
+                    <input value={c.name} placeholder="Name" onChange={(e) => {
+                      const next = [...contacts]; next[i] = { ...next[i], name: e.target.value }; setContacts(next);
+                    }} />
+                    <input value={c.email} placeholder="Email" onChange={(e) => {
+                      const next = [...contacts]; next[i] = { ...next[i], email: e.target.value }; setContacts(next);
+                    }} />
+                    <input value={c.phone} placeholder="Phone" onChange={(e) => {
+                      const next = [...contacts]; next[i] = { ...next[i], phone: e.target.value }; setContacts(next);
+                    }} />
+                    <button type="button" className="btn danger" onClick={() => setContacts(contacts.filter((_, j) => j !== i))}>
+                      <Trash2 size={14} /></button>
+                  </div>
+                ))}
+                <button type="button" className="btn" onClick={() => setContacts([...contacts, { name: '', email: '', phone: '' }])}>
+                  <Plus size={14} /> Add contact</button>
+                <button type="button" className="btn primary" disabled={accBusy} onClick={async () => {
+                  setAccBusy(true);
+                  try {
+                    const r: any = await api.putAccounts({ accounts, contacts });
+                    setAccounts({ ...(r.accounts || {}), email_password: '', has_password: r.has_password, password_storage: r.password_storage });
+                    setContacts(r.contacts || []);
+                    toast('success', 'Accounts saved — try "read my emails"');
+                  } catch (e: any) { toast('error', `Could not save accounts: ${errMsg(e)}`); }
+                  finally { setAccBusy(false); }
+                }}>{accBusy ? 'Saving…' : 'Save accounts'}</button>
+              </>}
             </>}
             {section === 'voice' && <>
               <p className="status-line">Speech-to-text: <b>{voiceStatus?.stt
@@ -357,6 +433,16 @@ export function SetupWizard({ status, onDone }: { status: any; onDone: () => voi
         <button className="btn" disabled={busy === 'download'} onClick={download}>
           {busy === 'download' ? <Loader2 size={14} className="spin" /> : <Download size={14} />} Download model ({model})
         </button>
+        {status?.slow_model && !status?.fast_model_installed && (
+          <button className="btn primary" disabled={busy === 'fast'} onClick={async () => {
+            setBusy('fast');
+            try {
+              await api.downloadModel(status.fast_model || 'qwen2.5:3b-instruct');
+              toast('success', 'Fast model downloading — JARVIS switches automatically when ready.');
+            } catch (e: any) { toast('error', `Download failed: ${errMsg(e)}`); }
+            finally { setBusy(''); }
+          }}><Zap size={14} /> Switch to fast model ({status.fast_model || 'qwen2.5:3b-instruct'}, 1.9GB) — recommended</button>
+        )}
         <h3>Permissions</h3>
         <Toggle label="Allow desktop automation (open/close apps, media keys)" value={automation} onChange={setAutomation} />
         <p className="hint">You can change this later in Settings → Advanced. Destructive actions always ask first.</p>

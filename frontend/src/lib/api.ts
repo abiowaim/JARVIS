@@ -103,39 +103,68 @@ export const api = {
   // Explicit user click = consent to download + launch the official installer.
   installOllama: () =>
     request('/api/ai/install-ollama', { method: 'POST', body: JSON.stringify({ consent: true }) }, 30000),
+  getAccounts: () => request('/api/accounts'),
+  putAccounts: (payload: any) =>
+    request('/api/accounts', { method: 'PUT', body: JSON.stringify(payload) }),
   visionStart: () => request('/api/vision/start', { method: 'POST', body: '{}' }, 20000),
   visionStop: () => request('/api/vision/stop', { method: 'POST', body: '{}' }, 10000),
 };
 
-/** Stream POST /api/ai/chat (SSE: data: {token} ... {done}). */
-export async function streamChat(message: string, onToken: (t: string) => void): Promise<string> {
-  const res = await fetch(baseUrl() + '/api/ai/chat', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(info.token ? { 'X-Jarvis-Token': info.token } : {}) },
-    body: JSON.stringify({ message }),
-  });
-  if (!res.ok || !res.body) throw new ApiError(`AI chat failed: HTTP ${res.status}`, res.status);
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buf = ''; let full = '';
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
-    const lines = buf.split('\n'); buf = lines.pop() || '';
-    for (const line of lines) {
-      const s = line.trim();
-      if (!s.startsWith('data:')) continue;
-      const payload = s.slice(5).trim();
-      if (!payload || payload === '[DONE]') continue;
-      try {
-        const obj = JSON.parse(payload);
-        const tok = obj.token ?? obj.text ?? obj.content ?? '';
-        if (tok) { full += tok; onToken(tok); }
-        if (obj.type === 'error' || obj.error) throw new ApiError(String(obj.detail || obj.error));
-      } catch (e) { if (e instanceof ApiError) throw e; /* ignore keep-alive lines */ }
+/** Stream POST /api/ai/chat (SSE). 8s without a first token -> onStatus
+ *  ("Still thinking, Sir…"); 60s hard timeout with a helpful message. */
+export async function streamChat(
+  message: string,
+  onToken: (t: string) => void,
+  onStatus?: (s: string) => void,
+  onTiming?: (t: any) => void,
+): Promise<string> {
+  const ctrl = new AbortController();
+  let firstToken = false;
+  const slowTimer = setTimeout(() => {
+    if (!firstToken) onStatus?.('Still thinking, Sir…');
+  }, 8000);
+  const hardTimer = setTimeout(() => ctrl.abort(), 60000);
+  try {
+    const res = await fetch(baseUrl() + '/api/ai/chat', {
+      method: 'POST',
+      signal: ctrl.signal,
+      headers: { 'Content-Type': 'application/json', ...(info.token ? { 'X-Jarvis-Token': info.token } : {}) },
+      body: JSON.stringify({ message }),
+    });
+    if (!res.ok || !res.body) throw new ApiError(`AI chat failed: HTTP ${res.status}`, res.status);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = ''; let full = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split('\n'); buf = lines.pop() || '';
+      for (const line of lines) {
+        const str = line.trim();
+        if (!str.startsWith('data:')) continue;
+        const payload = str.slice(5).trim();
+        if (!payload || payload === '[DONE]') continue;
+        try {
+          const obj = JSON.parse(payload);
+          if (obj.type === 'timing') { onTiming?.(obj); continue; }
+          const tok = obj.token ?? obj.text ?? obj.content ?? '';
+          if (tok) { firstToken = true; full += tok; onToken(tok); }
+          if (obj.type === 'error' || obj.error) throw new ApiError(String(obj.detail || obj.error));
+        } catch (e) { if (e instanceof ApiError) throw e; /* ignore keep-alive lines */ }
+      }
     }
+    return full;
+  } catch (e: any) {
+    if (e?.name === 'AbortError') {
+      throw new ApiError(
+        "That took too long, Sir — the current AI model is slow on this machine. " +
+        'Switch to the fast model in Settings, AI ("Switch to fast model").');
+    }
+    throw e;
+  } finally {
+    clearTimeout(slowTimer);
+    clearTimeout(hardTimer);
   }
-  return full;
 }
 export const errMsg = (e: any) => (e instanceof Error ? e.message : String(e));

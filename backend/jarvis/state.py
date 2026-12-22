@@ -25,10 +25,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "allow_model_download": False,
         "temperature": 0.7,
         "system_prompt": (
-            "You are J.A.R.V.I.S., a calm, intelligent, professional desktop assistant "
-            "with a dry wit. Address the user as 'Sir'. Answer in 1-3 short spoken-style "
-            "sentences unless asked for detail. Be confident but never pretend certainty, "
-            "and never claim an action succeeded unless a tool result confirms it."
+            "You are J.A.R.V.I.S., a calm, witty, professional desktop assistant. "
+            "Address the user as 'Sir'. Reply in 1-2 short spoken sentences unless "
+            "asked for detail. Never claim an action succeeded without confirmation."
         ),
     },
     "voice": {
@@ -49,6 +48,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "telemetry_local_only": True,
     },
     "weather": {"location": "Lahore", "latitude": 31.5497, "longitude": 74.3436, "units": "metric"},
+    "accounts": {
+        "email_address": "",
+        "email_password": "",  # fallback only; keyring (Credential Manager) preferred
+        "imap_host": "imap.gmail.com", "imap_port": 993,
+        "smtp_host": "smtp.gmail.com", "smtp_port": 587,
+        "call_preference": "whatsapp",  # or "tel"
+    },
+    "contacts": [],  # [{name, email, phone}]
     "setup_complete": False,
 }
 

@@ -305,3 +305,67 @@ def test_websocket_telemetry_and_auth(client):
                 ws.receive_json()
     finally:
         client.headers["X-Jarvis-Token"] = saved
+
+
+# ---- v2.0.4: AI speed payload, email/message/call ---------------------------
+def test_chat_payload_fast_no_tools_think_off(client, app):
+    from jarvis.services import trim_history
+    ollama = app.state.ollama
+    msgs = [{"role": "system", "content": "sys"}] + [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}"} for i in range(30)]
+    payload = ollama.build_payload(msgs, model="qwen3.5:4b")
+    assert "tools" not in payload
+    assert payload["think"] is False
+    assert payload["keep_alive"] == "60m"
+    assert payload["options"]["num_ctx"] == 2048
+    assert payload["options"]["num_predict"] == 160
+    assert payload["options"]["num_thread"] >= 1
+    assert len(payload["messages"]) == 13  # system + last 6 turns
+    assert trim_history(msgs)[0]["role"] == "system"
+    fast = ollama.build_payload(msgs, model="qwen2.5:3b-instruct")
+    assert "think" not in fast
+
+
+def test_accounts_helpers():
+    from jarvis.accounts import normalize_phone, resolve_contact, whatsapp_url
+    assert normalize_phone("0345 1234567") == "923451234567"
+    assert normalize_phone("+92 345 1234567") == "923451234567"
+    assert whatsapp_url("0345 1234567", "hi there") == "https://wa.me/923451234567?text=hi%20there"
+    cfg = {"contacts": [{"name": "Ahmed Khan", "email": "a@x.com", "phone": "03451234567"}]}
+    assert resolve_contact(cfg, "ahmed")["email"] == "a@x.com"
+    assert resolve_contact(cfg, "nobody") is None
+
+
+def test_email_not_configured_and_contacts(client):
+    r = cmd(client, "read my emails")
+    assert r["success"] is False and "Settings, Accounts" in r["reply"]
+    r = cmd(client, "email Ahmed saying hello")
+    assert r["success"] is False and "don't have an email" in r["reply"]
+    # save contact + account via API (password falls back or keyring; either ok)
+    resp = client.put("/api/accounts", json={
+        "accounts": {"email_address": "me@gmail.com", "email_password": "app-pw"},
+        "contacts": [{"name": "Ahmed", "email": "ahmed@example.com", "phone": "0345 1234567"}]})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["has_password"] is True and "email_password" not in body["accounts"]
+    assert body["contacts"][0]["name"] == "Ahmed"
+    # sending requires confirmation first
+    r = cmd(client, "email Ahmed saying I am coming")
+    assert r["needs_confirmation"] is True and "ahmed@example.com" in r["reply"]
+
+
+def test_whatsapp_and_call_open_links(client, monkeypatch):
+    from jarvis import platform_auto
+    opened = {}
+    monkeypatch.setattr(platform_auto, "open_external",
+                        lambda url, cfg=None: opened.update(url=url) or {"success": True, "url": url})
+    client.put("/api/accounts", json={"contacts": [
+        {"name": "Ahmed", "email": "", "phone": "0345 1234567"}]})
+    r = cmd(client, "message Ahmed on WhatsApp saying I am coming")
+    assert r["success"] is True and opened["url"].startswith("https://wa.me/923451234567?text=")
+    assert "press send" in r["reply"]
+    r = cmd(client, "call Ahmed")
+    assert r["success"] is True and opened["url"] == "https://wa.me/923451234567"
+    assert "can't place the call myself" in r["reply"]
+    r = cmd(client, "call Nobody")
+    assert r["success"] is False

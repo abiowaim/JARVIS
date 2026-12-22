@@ -46,7 +46,7 @@ export async function sendCommand(raw: string, confirm = false): Promise<void> {
   // Conversational questions stream token-by-token from the local AI with
   // sentence-level TTS, so JARVIS feels alive instead of waiting in silence.
   // Deterministic commands (apps, media, time, weather…) keep the fast route.
-  const deterministic = /^\//.test(text) || /^(open|close|launch|play|pause|stop|resume|volume|mute|unmute|next|previous|lock|sleep|restart|shutdown|shut down|remember|remind|note|timer|search|google|what time|what'?s the time|what is the time|what'?s the date|what is the date|what day|weather|how is my system|system status|battery|help|are you there|good (morning|afternoon|evening)|hello|hi\b|hey\b)/i.test(text)
+  const deterministic = /^\//.test(text) || /^(open|close|launch|play|pause|stop|resume|volume|mute|unmute|next|previous|lock|sleep|restart|shutdown|shut down|remember|remind|note|timer|search|google|email|send|message|whatsapp|text|call|phone|ring|read|check|what time|what'?s the time|what is the time|what'?s the date|what is the date|what day|weather|how is my system|system status|battery|help|are you there|good (morning|afternoon|evening)|hello|hi\b|hey\b)/i.test(text)
     || /\b(what time is it|battery percentage|system status)\b/i.test(text);
   if (!confirm && !deterministic && S().connected) {
     try {
@@ -54,11 +54,15 @@ export async function sendCommand(raw: string, confirm = false): Promise<void> {
       let acc = ''; let spokenUpTo = 0;
       const full = await streamChat(text, (tok) => {
         acc += tok; S().updateMessage(id, acc);
-        // Speak each complete sentence as soon as it lands.
+        // Speak each complete sentence as soon as it lands (don't wait for
+        // the next sentence to start — that added seconds of silence).
         const pending = acc.slice(spokenUpTo);
-        const m = pending.match(/^([\s\S]*?[.!?])\s+(?=[A-Z0-9"'])/);
-        if (m) { speak(m[1], true); spokenUpTo += m[0].length; }
-      });
+        const m = pending.match(/^([\s\S]*?[.!?])\s+/);
+        if (m && m[1].trim().length > 2) { speak(m[1], true); spokenUpTo += m[0].length; }
+      }, (status) => { if (!acc) S().updateMessage(id, status); },
+      (t) => S().addLog('info',
+        `AI (${t.model}): first token ${t.first_token_seconds}s, total ${t.total_seconds}s` +
+        (t.tokens_per_second ? `, ${t.tokens_per_second} tok/s` : '')));
       S().set({ aiState: 'idle' });
       const rest = full.slice(spokenUpTo).trim();
       if (rest) speak(rest, true);

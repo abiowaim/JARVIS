@@ -200,3 +200,19 @@ def power_action(action: str, config: dict | None = None) -> dict:
     except Exception as exc:  # noqa: BLE001
         return _fail(f"{action} failed: {exc}")
     return {"success": True, "action": action}
+
+
+def open_external(url: str, config: dict | None = None) -> dict:
+    """Open an https/tel/whatsapp link in the default app (gated)."""
+    gated = _gate(config)
+    if gated:
+        return gated
+    if not url.startswith(("https://", "http://", "tel:", "whatsapp://")):
+        return _fail("That link type isn't allowed.")
+    if IS_WINDOWS:
+        try:
+            os.startfile(url)  # type: ignore[attr-defined]
+            return {"success": True, "url": url}
+        except Exception as exc:  # noqa: BLE001
+            return _fail(f"Could not open link: {exc}")
+    return _fail("Opening links is only available on Windows.")

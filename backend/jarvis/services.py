@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import json
+import logging
+import os
+import time
 from pathlib import Path
 from typing import AsyncIterator
 
@@ -33,7 +36,25 @@ TOOL_SCHEMA = [
 
 
 RECOMMENDED_MODEL = "qwen2.5:3b-instruct"  # fast on typical laptops, good instruction following
-LEGACY_MODEL = "qwen3.5:4b"  # previous default; kept if actually installed
+FAST_MODEL = RECOMMENDED_MODEL
+ULTRA_FAST_MODEL = "qwen2.5:1.5b-instruct"  # smallest option for slow CPUs
+LEGACY_MODEL = "qwen3.5:4b"  # previous default; reasoning model, slow on CPU
+logger = logging.getLogger("jarvis")
+
+
+def trim_history(messages: list[dict], max_turns: int = 6) -> list[dict]:
+    """Keep system prompt + last ~6 turns; long history = slow prompt eval."""
+    system = [m for m in messages if m.get("role") == "system"][:1]
+    rest = [m for m in messages if m.get("role") != "system"]
+    return system + rest[-(max_turns * 2):]
+
+
+def physical_cores() -> int:
+    try:
+        import psutil
+        return psutil.cpu_count(logical=False) or os.cpu_count() or 4
+    except Exception:
+        return os.cpu_count() or 4
 
 
 class OllamaClient:
@@ -56,42 +77,65 @@ class OllamaClient:
                 resp.raise_for_status()
                 data = resp.json()
             models = [m.get("name", "") for m in data.get("models", [])]
-            # Migrate legacy default to the faster recommended model only when
-            # the legacy model is NOT installed (never break working setups).
-            if model == LEGACY_MODEL and model not in models:
-                model = RECOMMENDED_MODEL
+            # v2.0.4: qwen3.5:4b is a reasoning model and painfully slow on
+            # CPU (20s+ replies). If the fast model is already installed,
+            # migrate to it; if legacy is absent, point at the fast model.
+            # Never silently download anything.
+            if model == LEGACY_MODEL and (FAST_MODEL in models or model not in models):
+                model = FAST_MODEL
                 self.config_store.update({"ai": {"model": model}})
             present = model in models
             return {"available": True, "url": self._base(), "models": models,
                     "default_model": model, "current_model": model,
                     "recommended_model": RECOMMENDED_MODEL,
+                    "fast_model": FAST_MODEL, "ultra_fast_model": ULTRA_FAST_MODEL,
+                    "fast_model_installed": FAST_MODEL in models,
+                    "ultra_fast_model_installed": ULTRA_FAST_MODEL in models,
+                    "slow_model": model == LEGACY_MODEL,
                     "model_present": present, "needs_setup": not present}
         except Exception as exc:  # noqa: BLE001
             return {"available": False, "url": self._base(), "models": [], "default_model": model,
                     "current_model": model, "recommended_model": RECOMMENDED_MODEL,
+                    "fast_model": FAST_MODEL, "ultra_fast_model": ULTRA_FAST_MODEL,
+                    "fast_model_installed": False, "ultra_fast_model_installed": False,
+                    "slow_model": model == LEGACY_MODEL,
                     "model_present": False, "needs_setup": True,
                     "detail": "My AI engine (Ollama) isn't installed or running yet, Sir. "
                               "Open Settings, AI, and I'll set it up with you."}
 
-    async def chat_stream(self, messages: list[dict], model: str | None = None,
-                          tools: bool = False) -> AsyncIterator[dict]:
+    def build_payload(self, messages: list[dict], model: str | None = None,
+                      tools: bool = False) -> dict:
+        """Conversational payload tuned for CPU speed. No tool schema by
+        default (deterministic router handles commands; tools bloat prompt
+        processing), trimmed history, small context, capped output."""
         cfg = self.config_store.get().get("ai", {})
-        payload: dict = {"model": model or cfg.get("model", RECOMMENDED_MODEL),
-                         "messages": messages, "stream": True,
-                         "keep_alive": "30m",  # stay warm between commands
-                         # qwen3-family are reasoning models: without this they
-                         # spend ages "thinking" before simple replies.
-                         **({"think": False} if "qwen3" in (model or cfg.get("model", "")) else {}),
-                         "options": {"temperature": cfg.get("temperature", 0.7),
-                                     "num_ctx": 4096,
-                                     "num_predict": 220}}  # brief spoken-style replies
+        chosen = model or cfg.get("model", RECOMMENDED_MODEL)
+        payload: dict = {
+            "model": chosen,
+            "messages": trim_history(messages),
+            "stream": True,
+            "keep_alive": "60m",
+            "options": {"temperature": cfg.get("temperature", 0.7),
+                        "num_ctx": 2048,
+                        "num_predict": 160,
+                        "num_thread": physical_cores()},
+        }
+        if "qwen3" in chosen:  # reasoning model: no silent thinking phase
+            payload["think"] = False
         if tools:
             payload["tools"] = TOOL_SCHEMA
+        return payload
+
+    async def chat_stream(self, messages: list[dict], model: str | None = None,
+                          tools: bool = False) -> AsyncIterator[dict]:
+        payload = self.build_payload(messages, model=model, tools=tools)
+        started = time.monotonic()
+        first_token_at: float | None = None
         try:
             async with self._client(timeout=180.0) as client:
                 async with client.stream("POST", "/api/chat", json=payload) as resp:
                     if resp.status_code != 200:
-                        body = (await resp.aread()).decode("utf-8", "replace")[:500]
+                        await resp.aread()
                         if resp.status_code == 404:
                             yield {"type": "error", "detail":
                                    "My AI model isn't downloaded yet, Sir. Open Settings, AI, "
@@ -110,7 +154,6 @@ class OllamaClient:
                             continue
                         msg = chunk.get("message", {})
                         content = msg.get("content", "")
-                        # Defensive: never surface reasoning blocks.
                         if in_think or "<think>" in content:
                             think_buf += content
                             if "</think>" in think_buf:
@@ -118,26 +161,47 @@ class OllamaClient:
                                 in_think, think_buf = False, ""
                             else:
                                 in_think, content = True, ""
+                        if content and first_token_at is None:
+                            first_token_at = time.monotonic()
                         yield {"type": "token", "content": content,
                                "tool_calls": msg.get("tool_calls"), "done": bool(chunk.get("done"))}
+                        if chunk.get("done"):
+                            total = time.monotonic() - started
+                            eval_count = chunk.get("eval_count") or 0
+                            eval_ns = chunk.get("eval_duration") or 0
+                            tok_s = round(eval_count / (eval_ns / 1e9), 1) if eval_count and eval_ns else None
+                            timing = {
+                                "model": payload["model"],
+                                "first_token_seconds": round((first_token_at or started) - started, 2),
+                                "total_seconds": round(total, 2),
+                                "tokens_per_second": tok_s,
+                                "eval_count": eval_count,
+                                "prompt_eval_count": chunk.get("prompt_eval_count"),
+                            }
+                            logger.info("AI reply model=%s first_token=%.2fs total=%.2fs tok/s=%s",
+                                        timing["model"], timing["first_token_seconds"],
+                                        timing["total_seconds"], tok_s)
+                            yield {"type": "timing", **timing}
         except Exception as exc:  # noqa: BLE001
             yield {"type": "error",
                    "detail": "My AI engine isn't installed yet, Sir. Open Settings, AI, "
                              "and I'll set it up — commands like opening apps still work meanwhile."}
 
     async def chat(self, messages: list[dict], model: str | None = None) -> dict:
-        text, error = "", None
+        text, error, timing = "", None, None
         async for chunk in self.chat_stream(messages, model=model):
             if chunk["type"] == "error":
                 error = chunk["detail"]
+            elif chunk["type"] == "timing":
+                timing = chunk
             else:
                 text += chunk.get("content", "")
         if error and not text:
             return {"success": False, "reply": error, "error": error}
-        return {"success": True, "reply": text.strip()}
+        return {"success": True, "reply": text.strip(), "timing": timing}
 
     async def preload(self) -> None:
-        """Warm the model in the background at startup (keep_alive 30m) so the
+        """Warm the model in the background at startup (keep_alive 60m) so the
         first question doesn't pay cold-load latency. No-op if Ollama/model
         absent; never raises."""
         try:
@@ -147,7 +211,7 @@ class OllamaClient:
             async with self._client(timeout=300.0) as client:
                 await client.post("/api/generate", json={
                     "model": status["default_model"], "prompt": "",
-                    "stream": False, "keep_alive": "30m"})
+                    "stream": False, "keep_alive": "60m"})
         except Exception:  # noqa: BLE001 - background warm-up only
             pass
 

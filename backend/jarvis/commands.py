@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import math
 import operator
 import re
@@ -9,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import quote_plus
 
 from . import platform_auto
+from .accounts import EmailService, normalize_phone, resolve_contact, whatsapp_url
 from .state import telemetry
 
 WEBSITES = {
@@ -25,8 +27,9 @@ WEBSITES = {
 HELP_TEXT = (
     "I can open apps and websites, search the web, control media and volume, tell the time, date, "
     "battery and system status, remember and recall facts, take notes, set reminders and timers, "
-    "manage to-dos, report the weather, calculate, convert units, and toggle camera/microphone. "
-    "Try: 'open chrome', 'remind me in 10 minutes to stretch', 'what is 15% of 240', 'weather in Lahore'."
+    "manage to-dos, report the weather, calculate, convert units, toggle camera/microphone, "
+    "read and send email, open WhatsApp chats, and open call screens. "
+    "Try: 'open chrome', 'read my emails', 'message Ahmed on WhatsApp saying I am coming', 'call Ahmed'."
 )
 
 _OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
@@ -136,9 +139,10 @@ def parse_reminder(text: str, now: datetime | None = None) -> tuple[datetime, st
 
 
 class CommandRouter:
-    def __init__(self, db, config_store, hub, ollama, weather, logger):
+    def __init__(self, db, config_store, hub, ollama, weather, logger, email_service=None):
         self.db, self.config_store, self.hub = db, config_store, hub
         self.ollama, self.weather, self.logger = ollama, weather, logger
+        self.email = email_service or EmailService(config_store)
 
     def _result(self, reply, action="none", success=True, data=None, **extra):
         return {"reply": reply, "action": action, "success": success, "data": data or {}, **extra}
@@ -320,6 +324,131 @@ class CommandRouter:
             except (ValueError, ZeroDivisionError, OverflowError):
                 if m:
                     return self._result(f"I couldn't calculate that safely, {sir}.", "calculate", success=False)
+
+        # ---- Email / message / call -------------------------------------
+        if re.match(r"(read|check|show|any|do i have)( my| the)? (new )?(emails?|inbox|mail)\b", low) or \
+                low in ("emails", "inbox", "my emails", "check email", "read email"):
+            result = await asyncio.to_thread(self.email.fetch_latest, 5)
+            if not result["success"]:
+                return self._result(result["reason"], "email_read", success=False, data=result)
+            msgs = result["messages"]
+            if not msgs:
+                return self._result(f"Your inbox is empty, {sir}.", "email_read", data={"messages": []})
+            listing = "\n".join(
+                f"{i}. From {m['from']}: {m['subject']}" + (f" — {m['snippet']}" if m["snippet"] else "")
+                for i, m in enumerate(msgs, 1))
+            reply = f"You have {len(msgs)} recent emails, {sir}:\n{listing}"
+            status = await self.ollama.status()
+            if status["available"] and status.get("model_present"):
+                ai = await self.ollama.chat([
+                    {"role": "system", "content":
+                     f"You are J.A.R.V.I.S. Summarise these emails for {sir} in 2-3 short spoken sentences, "
+                     "most important first. Do not invent details."},
+                    {"role": "user", "content": listing}])
+                if ai["success"] and ai["reply"]:
+                    reply = ai["reply"] + "\n\n" + listing
+            return self._result(reply, "email_read", data={"messages": msgs})
+
+        def _resolve_target(target: str):
+            target = target.strip(" .,")
+            if re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", target):
+                return {"name": target, "email": target, "phone": ""}
+            contact = resolve_contact(cfg, target)
+            if contact:
+                return contact
+            digits = normalize_phone(target)
+            if len(digits) >= 10 and re.fullmatch(r"[+\d][\d\s\-()]*", target):
+                return {"name": target, "email": "", "phone": target}
+            return None
+
+        # Send email (confirmation-gated)
+        m = re.match(r"(?:send )?(?:an )?email (?:to )?(.+?)\s+(?:saying|that|:)\s+(.+)", raw, re.I) or \
+            re.match(r"send (?:an )?email to (.+?)\s+subject\s+(.+?)\s+(?:body|saying|:)\s+(.+)", raw, re.I)
+        if m:
+            if len(m.groups()) == 3:
+                target_raw, subject, body = m.group(1), m.group(2).strip(), m.group(3).strip()
+            else:
+                target_raw, body = m.group(1), m.group(2).strip()
+                subject = "Message from " + str(cfg.get("user", {}).get("name") or "JARVIS")
+            contact = _resolve_target(target_raw)
+            if not contact or not contact.get("email"):
+                return self._result(
+                    f"I don't have an email address for '{target_raw.strip()}', {sir}. "
+                    "Add them in Settings, Accounts, Contacts — or give me the full address.",
+                    "email_send", success=False)
+            if not self.email.configured():
+                return self._result(
+                    f"Connect your email in Settings, Accounts first, {sir} — "
+                    "Gmail needs an app password (myaccount.google.com/apppasswords).",
+                    "email_send", success=False)
+            if not confirm:
+                return self._result(
+                    f"Shall I email {contact.get('name') or contact['email']} ({contact['email']}) "
+                    f"saying: \"{body}\"? Please confirm.",
+                    "email_send", success=False,
+                    data={"to": contact["email"], "subject": subject, "body": body},
+                    needs_confirmation=True)
+            result = await asyncio.to_thread(self.email.send, contact["email"], subject, body)
+            return self._result(
+                f"Email sent to {contact.get('name') or contact['email']}, {sir}." if result["success"]
+                else result["reason"],
+                "email_send", success=result["success"], data=result)
+
+        # WhatsApp message / generic message
+        m = re.match(r"(?:message|whatsapp|text) (.+?) on whatsapp (?:saying|that|:)\s+(.+)", raw, re.I) or \
+            re.match(r"whatsapp (.+?) (?:saying|that|:)\s+(.+)", raw, re.I) or \
+            re.match(r"message (.+?) (?:saying|that|:)\s+(.+)", raw, re.I)
+        if m:
+            target_raw, body = m.group(1), m.group(2).strip()
+            contact = _resolve_target(target_raw)
+            if not contact:
+                return self._result(
+                    f"I don't have '{target_raw.strip()}' in your contacts, {sir}. "
+                    "Add them in Settings, Accounts, Contacts with their phone number.",
+                    "whatsapp_message", success=False)
+            if contact.get("phone"):
+                url = whatsapp_url(contact["phone"], body)
+                res = platform_auto.open_external(url, cfg)
+                name = contact.get("name") or target_raw.strip()
+                return self._result(
+                    f"I've opened your WhatsApp chat with {name}, {sir}, with the message ready — "
+                    "press send in WhatsApp to deliver it." if res["success"] else res["reason"],
+                    "whatsapp_message", success=res["success"], data={"url": url, **res})
+            if contact.get("email"):
+                return self._result(
+                    f"{contact.get('name')} has no phone number saved, {sir} — shall I email them instead? "
+                    f"Say: email {contact.get('name')} saying {body}",
+                    "whatsapp_message", success=False)
+            return self._result(f"No phone number saved for {contact.get('name')}, {sir}.",
+                                "whatsapp_message", success=False)
+
+        # Call (opens call screen; JARVIS cannot place calls itself)
+        m = re.match(r"(?:call|phone|ring) (.+?)(?: on whatsapp)?$", raw, re.I)
+        if m and not re.search(r"\b(call me|call it|called)\b", low):
+            target_raw = m.group(1)
+            contact = _resolve_target(target_raw)
+            if not contact or not contact.get("phone"):
+                return self._result(
+                    f"I don't have a phone number for '{target_raw.strip()}', {sir}. "
+                    "Add them in Settings, Accounts, Contacts.",
+                    "call", success=False)
+            pref = str(cfg.get("accounts", {}).get("call_preference") or "whatsapp").lower()
+            if "whatsapp" in low or pref != "tel":
+                url = whatsapp_url(contact["phone"])
+                res = platform_auto.open_external(url, cfg)
+                name = contact.get("name") or target_raw.strip()
+                return self._result(
+                    f"I've opened {name} in WhatsApp, {sir} — tap the call icon to ring them. "
+                    "I can't place the call myself without a calling service." if res["success"]
+                    else res["reason"],
+                    "call", success=res["success"], data={"url": url, **res})
+            url = "tel:+" + normalize_phone(contact["phone"])
+            res = platform_auto.open_external(url, cfg)
+            return self._result(
+                f"Opening the dialler for {contact.get('name')}, {sir} — press call to ring them."
+                if res["success"] else res["reason"],
+                "call", success=res["success"], data={"url": url, **res})
+
 
         # Search web
         m = re.match(r"search( the web| google)?( for)? (.+)", raw, re.I)
