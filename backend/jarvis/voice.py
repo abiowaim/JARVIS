@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import os
 import threading
+import time
 from pathlib import Path
 
 
@@ -13,10 +15,16 @@ def _has(module: str) -> bool:
     return importlib.util.find_spec(module) is not None
 
 
+def resolve_stt_model(config: dict | None = None) -> str:
+    """English-only base.en default; legacy saved "base" maps to it (v2.0.3)."""
+    name = str((config or {}).get("voice", {}).get("stt_model") or "base.en").strip()
+    return "base.en" if name == "base" else name
+
+
 def voice_status(config: dict | None = None, stt_ready: bool = False,
                  stt_downloaded: bool = False) -> dict:
     stt = _has("faster_whisper")
-    stt_model = (config or {}).get("voice", {}).get("stt_model", "base")
+    stt_model = resolve_stt_model(config)
     tts = _has("piper")
     wake = _has("openwakeword")
     audio = _has("sounddevice")
@@ -50,8 +58,11 @@ class VoiceService:
         return d
 
     def _model_downloaded(self) -> bool:
+        """True only if the *resolved* model is cached (an old "base" cache
+        does not count for base.en, which downloads once on first mic use)."""
         try:
-            return any(self._model_dir().iterdir())
+            name = resolve_stt_model(self.config_store.get())
+            return any(name in entry.name for entry in self._model_dir().iterdir())
         except Exception:
             return False
 
@@ -66,14 +77,15 @@ class VoiceService:
             return self._stt_model
         from faster_whisper import WhisperModel  # type: ignore
 
-        cfg = self.config_store.get().get("voice", {})
-        model_name = cfg.get("stt_model") or "base"
+        model_name = resolve_stt_model(self.config_store.get())
         if not self._model_downloaded():
             self.logger.info(
-                "Downloading speech model '%s' (~140MB for base) to %s — first use only",
+                "Downloading speech model '%s' (~140MB) to %s — first use only",
                 model_name, self._model_dir())
+        cpu_threads = max(2, (os.cpu_count() or 4) // 2)
         self._stt_model = WhisperModel(
             model_name, device="cpu", compute_type="int8",
+            cpu_threads=cpu_threads, num_workers=1,
             download_root=str(self._model_dir()))
         self.logger.info("Speech model '%s' ready", model_name)
         return self._stt_model
@@ -90,6 +102,25 @@ class VoiceService:
             self.logger.exception("speech model warmup failed")
             return {"success": False, "reason": f"Speech model failed to load: {exc}"}
 
+    def preload_background(self) -> None:
+        """Warm the STT model in a daemon thread at backend startup so the
+        first voice command doesn't pay model-load latency. Only when the
+        model is already downloaded — a fresh install/upgrade downloads it
+        on first mic use instead of silently at startup. Never blocks
+        startup or /health."""
+        if not _has("faster_whisper") or self._stt_model is not None:
+            return
+        if not self._model_downloaded():
+            self.logger.info("Speech model not downloaded yet; will load on first mic use")
+            return
+        def _load() -> None:
+            try:
+                self.warmup()
+                self.logger.info("Speech model preloaded in background")
+            except Exception:  # noqa: BLE001 - warmup already logs
+                pass
+        threading.Thread(target=_load, name="jarvis-stt-preload", daemon=True).start()
+
     def transcribe(self, wav_bytes: bytes) -> dict:
         if not _has("faster_whisper"):
             return {"success": False, "reason": "Speech-to-text unavailable: faster-whisper is not installed."}
@@ -97,6 +128,7 @@ class VoiceService:
             return {"success": False, "reason": "Empty audio upload."}
         try:
             cfg = self.config_store.get().get("voice", {})
+            started = time.perf_counter()
             with self._stt_lock:
                 model = self._ensure_model()
                 segments, info = model.transcribe(
@@ -104,9 +136,15 @@ class VoiceService:
                     language=cfg.get("language") or "en",
                     vad_filter=True,
                     beam_size=1,
+                    condition_on_previous_text=False,
                 )
                 text = "".join(seg.text for seg in segments).strip()
-            return {"success": True, "text": text, "language": getattr(info, "language", None)}
+            elapsed_ms = int((time.perf_counter() - started) * 1000)
+            audio_s = float(getattr(info, "duration", 0.0) or 0.0)
+            self.logger.info("Transcribed %.1fs audio in %dms", audio_s, elapsed_ms)
+            return {"success": True, "text": text,
+                    "language": getattr(info, "language", None),
+                    "transcribe_ms": elapsed_ms, "audio_seconds": round(audio_s, 2)}
         except Exception as exc:  # noqa: BLE001
             self.logger.exception("transcription failed")
             return {"success": False, "reason": f"Transcription failed: {exc}"}

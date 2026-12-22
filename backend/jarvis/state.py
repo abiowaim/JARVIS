@@ -29,7 +29,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "enabled": True,
         "wake_word": "Jarvis",
         "wake_word_enabled": True,
-        "stt_model": "base",
+        "stt_model": "base.en",
         "tts_voice": "",
         "tts_model_path": "",
         "language": "en",
@@ -82,6 +82,12 @@ class ConfigStore:
                 raw = json.loads(self.path.read_text(encoding="utf-8"))
                 if isinstance(raw, dict):
                     self.data = deep_merge(DEFAULT_CONFIG, raw)
+                    # v2.0.3 migration: English-only base.en is faster and more
+                    # accurate for English commands than multilingual base.
+                    # Existing installs saved "base" explicitly, so map it.
+                    if self.data.get("voice", {}).get("stt_model") == "base":
+                        self.data["voice"]["stt_model"] = "base.en"
+                        self.save()
             except (OSError, json.JSONDecodeError):
                 # Keep defaults; diagnostics reports integrity separately.
                 self.data = copy.deepcopy(DEFAULT_CONFIG)

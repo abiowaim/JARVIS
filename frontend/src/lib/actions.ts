@@ -90,8 +90,8 @@ export async function sendCommand(raw: string, confirm = false): Promise<void> {
 // never hears itself.
 const VAD_ON = 0.07;        // level that starts an utterance (sustained 2 polls)
 const VAD_OFF = 0.04;       // below this counts as silence
-const POLL_MS = 100;
-const SILENCE_MS = 1200;    // trailing silence that ends an utterance
+const POLL_MS = 50;
+const SILENCE_MS = 700;    // trailing silence that ends an utterance
 const MAX_UTTER_MS = 15000;
 const MIN_UTTER_MS = 400;
 const CONVO_WINDOW_MS = 30000;
@@ -176,8 +176,11 @@ function startUtterance() {
     if (blob.size < 1200) return; // too small to contain speech
     processing = true;
     S().set({ aiState: 'thinking' });
+    const transcribeStartedAt = Date.now();
     try {
       const res: any = await api.transcribe(blob);
+      const secs = ((res?.transcribe_ms ?? (Date.now() - transcribeStartedAt)) / 1000).toFixed(1);
+      S().addLog('info', `Voice: transcribed in ${secs}s`);
       if (res?.success && res.text) await handleTranscript(String(res.text), durationMs, peak);
       else if (res?.reason) S().addLog('warn', `Transcription: ${res.reason}`);
     } catch (e: any) {
