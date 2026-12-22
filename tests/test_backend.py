@@ -408,3 +408,29 @@ def test_play_youtube_spotify(client, monkeypatch):
     # YouTube extraction falls back to search page when fetch fails (offline here)
     r = cmd(client, "play funny cats on youtube")
     assert r["action"] == "play_youtube" and "youtube.com" in opened["url"]
+
+
+def test_open_websites_never_dead_end(client, monkeypatch):
+    from jarvis import platform_auto
+    from jarvis.commands import resolve_open_url
+    assert resolve_open_url("chess.com") == "https://chess.com"
+    assert resolve_open_url("chess dot com") == "https://chess.com"
+    assert resolve_open_url("chess.com website") == "https://chess.com"
+    assert resolve_open_url("www.chess.com") == "https://www.chess.com"
+    assert resolve_open_url("chess") == "https://www.chess.com"
+    assert resolve_open_url("youtube") == "https://www.youtube.com"
+    assert resolve_open_url("sub.domain.pk") == "https://sub.domain.pk"
+    opened = {}
+    monkeypatch.setattr(platform_auto, "open_url",
+                        lambda url, cfg=None: opened.update(url=url) or {"success": True, "url": url})
+    for phrase, expect in [
+        ("open chess.com", "https://chess.com"),
+        ("open chess dot com", "https://chess.com"),
+        ("open chess", "https://www.chess.com"),
+        ("open youtube", "https://www.youtube.com"),
+        ("open some random site name", "google.com/search"),
+        ("open zzzunknownthing", "https://www.zzzunknownthing.com"),
+    ]:
+        r = cmd(client, phrase)
+        assert r["success"] is True, (phrase, r)
+        assert expect in opened["url"], (phrase, opened)

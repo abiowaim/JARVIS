@@ -22,7 +22,36 @@ WEBSITES = {
     "amazon": "https://www.amazon.com", "netflix": "https://www.netflix.com",
     "linkedin": "https://www.linkedin.com", "reddit": "https://www.reddit.com",
     "hajvery": "https://hajverycollege.com", "hajvery college": "https://hajverycollege.com",
+    "chess": "https://www.chess.com", "lichess": "https://lichess.org",
+    "spotify": "https://open.spotify.com", "whatsapp web": "https://web.whatsapp.com",
+    "google maps": "https://maps.google.com", "maps": "https://maps.google.com",
+    "drive": "https://drive.google.com", "google drive": "https://drive.google.com",
+    "docs": "https://docs.google.com", "canva": "https://www.canva.com",
+    "daraz": "https://www.daraz.pk", "olx": "https://www.olx.com.pk",
+    "speedtest": "https://www.speedtest.net", "twitch": "https://www.twitch.tv",
+    "tiktok": "https://www.tiktok.com", "pinterest": "https://www.pinterest.com",
+    "quora": "https://www.quora.com", "stackoverflow": "https://stackoverflow.com",
+    "stack overflow": "https://stackoverflow.com", "zoom": "https://zoom.us",
+    "teams": "https://teams.microsoft.com", "outlook": "https://outlook.live.com",
+    "yahoo": "https://www.yahoo.com", "bing": "https://www.bing.com",
+    "duckduckgo": "https://duckduckgo.com", "cricbuzz": "https://www.cricbuzz.com",
 }
+
+
+def resolve_open_url(target: str) -> str | None:
+    """Map an 'open X' target to a URL, or None if it looks like an app name.
+    Handles voice forms: 'chess dot com', 'chess.com website', 'www.chess.com'."""
+    t = (target or "").strip().lower().strip(" .!?")
+    t = re.sub(r"\s+(website|site|web ?site|page|app)$", "", t).strip()
+    t = re.sub(r"\s+dot\s+", ".", t)          # chess dot com -> chess.com
+    t = re.sub(r"\s*\.\s*", ".", t)          # chess . com -> chess.com
+    if t in WEBSITES:
+        return WEBSITES[t]
+    bare = re.sub(r"^https?://", "", t)
+    if re.fullmatch(r"(www\.)?[a-z0-9-]+(\.[a-z0-9-]+)+(/[\S]*)?", bare) and \
+            re.search(r"\.[a-z]{2,}(/|$)", bare):
+        return "https://" + bare
+    return None
 
 HELP_TEXT = (
     "I can open apps and websites, search the web, control media and volume, tell the time, date, "
@@ -518,12 +547,12 @@ class CommandRouter:
             return self._result(f"Closing {target}, {sir}." if res["success"] else res["reason"],
                                 "close_app", success=res["success"], data=res)
 
-        # Open website / app
-        m = re.match(r"open (.+)", low)
+        # Open website / app — never dead-end on an allowlist refusal.
+        m = re.match(r"(?:open|launch|go to|visit) (.+)", low)
         if m:
             target = m.group(1).strip()
-            if target in WEBSITES or re.match(r"[\w-]+\.(com|org|net|io|pk|co|edu|gov)(/\S*)?$", target):
-                url = WEBSITES.get(target, "https://" + target)
+            url = resolve_open_url(target)
+            if url:
                 res = platform_auto.open_url(url, cfg)
                 return self._result(f"Opening {target}, {sir}." if res["success"] else res["reason"],
                                     "open_website", success=res["success"], data={"url": url, **res})
@@ -533,8 +562,17 @@ class CommandRouter:
                 res = platform_auto.launch_app(app_key, cfg)
                 return self._result(f"Opening {app_key}, {sir}." if res["success"] else res["reason"],
                                     "open_app", success=res["success"], data=res)
-            return self._result(f"'{target}' isn't in my allowlist of apps or known websites, {sir}.",
-                                "open", success=False)
+            # Unknown: single token -> try www.<word>.com; phrase -> web search.
+            clean = re.sub(r"\s+(website|site|page|app)$", "", target).strip()
+            if re.fullmatch(r"[a-z0-9-]+", clean):
+                url = f"https://www.{clean}.com"
+                res = platform_auto.open_url(url, cfg)
+                return self._result(f"Opening {clean}.com, {sir}." if res["success"] else res["reason"],
+                                    "open_website", success=res["success"], data={"url": url, **res})
+            url = f"https://www.google.com/search?q={quote_plus(clean)}"
+            res = platform_auto.open_url(url, cfg)
+            return self._result(f"Searching for '{clean}', {sir}." if res["success"] else res["reason"],
+                                "search_web", success=res["success"], data={"url": url, **res})
 
         # Unknown -> Ollama if available, else graceful message.
         status = await self.ollama.status()
