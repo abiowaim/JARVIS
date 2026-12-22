@@ -6,9 +6,6 @@ name: Build Windows Installer
 
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - "v*"
 
 permissions:
   contents: write # needed only for the optional release step on tags
