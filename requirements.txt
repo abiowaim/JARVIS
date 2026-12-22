@@ -15,6 +15,6 @@ keyring==25.6.0
 playwright==1.49.1
 chess==1.11.2
 mss==10.0.0
-piper-tts==1.2.0
+piper-tts==1.4.2
 pytesseract==0.3.13
 Pillow==11.0.0
