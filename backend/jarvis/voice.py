@@ -21,6 +21,27 @@ def resolve_stt_model(config: dict | None = None) -> str:
     return "base.en" if name == "base" else name
 
 
+STT_MODELS = {
+    "base.en": {"label": "Fast (base.en)", "size_mb": 140},
+    "small.en": {"label": "Accurate (small.en)", "size_mb": 460},
+}
+
+
+def build_initial_prompt(config: dict | None = None) -> str:
+    """Domain-biased prompt so whisper favours command vocabulary and
+    contact names (helps accented speech: 'Jarvis', 'chess.com', names)."""
+    words = ("Jarvis, open Chrome, YouTube, WhatsApp, chess.com, play, call, "
+             "message, email, weather in Lahore, volume, screenshot, "
+             "Visual Studio Code, Spotify, Gmail, reminder, timer, "
+             "remember, shutdown, lock my computer")
+    contacts = (config or {}).get("contacts") or []
+    names = [str(c.get("name", "")).strip() for c in contacts
+             if isinstance(c, dict) and str(c.get("name", "")).strip()]
+    if names:
+        words += ", " + ", ".join(names[:20])
+    return f"Voice commands for a desktop assistant: {words}."
+
+
 def voice_status(config: dict | None = None, stt_ready: bool = False,
                  stt_downloaded: bool = False) -> dict:
     stt = _has("faster_whisper")
@@ -31,8 +52,10 @@ def voice_status(config: dict | None = None, stt_ready: bool = False,
     return {
         "stt": {"available": stt, "engine": "faster-whisper", "model": stt_model,
                 "ready": bool(stt and stt_ready), "downloaded": bool(stt_downloaded),
+                "models": STT_MODELS,
                 "detail": ("ready" if stt_ready else
-                           "bundled; speech model downloads on first use (~140MB)"
+                           f"bundled; speech model downloads on first use "
+                           f"(~{STT_MODELS.get(stt_model, {}).get('size_mb', 140)}MB)"
                            if stt else "faster-whisper not installed in this build.")},
         "tts": {"available": tts, "engine": "piper",
                 "detail": "ready" if tts else "Install piper-tts (requirements-optional.txt)."},
@@ -49,6 +72,7 @@ class VoiceService:
         self.config_store = config_store
         self.logger = logger
         self._stt_model = None
+        self._stt_model_name: str | None = None
         self._stt_lock = threading.Lock()
         self._wake_model = None
 
@@ -72,21 +96,25 @@ class VoiceService:
                             stt_downloaded=self._model_downloaded())
 
     def _ensure_model(self):
-        """Load (downloading on first use) the whisper model. Caller holds lock."""
-        if self._stt_model is not None:
+        """Load (downloading on first use) the whisper model. Caller holds lock.
+        Reloads if the configured model changed (Fast <-> Accurate switch)."""
+        wanted = resolve_stt_model(self.config_store.get())
+        if self._stt_model is not None and self._stt_model_name == wanted:
             return self._stt_model
         from faster_whisper import WhisperModel  # type: ignore
 
-        model_name = resolve_stt_model(self.config_store.get())
+        model_name = wanted
         if not self._model_downloaded():
+            size = STT_MODELS.get(model_name, {}).get("size_mb", 140)
             self.logger.info(
-                "Downloading speech model '%s' (~140MB) to %s — first use only",
-                model_name, self._model_dir())
+                "Downloading speech model '%s' (~%dMB) to %s — first use only",
+                model_name, size, self._model_dir())
         cpu_threads = max(2, (os.cpu_count() or 4) // 2)
         self._stt_model = WhisperModel(
             model_name, device="cpu", compute_type="int8",
             cpu_threads=cpu_threads, num_workers=1,
             download_root=str(self._model_dir()))
+        self._stt_model_name = model_name
         self.logger.info("Speech model '%s' ready", model_name)
         return self._stt_model
 
@@ -131,11 +159,17 @@ class VoiceService:
             started = time.perf_counter()
             with self._stt_lock:
                 model = self._ensure_model()
+                model_name = resolve_stt_model(self.config_store.get())
                 segments, info = model.transcribe(
                     io.BytesIO(wav_bytes),
                     language=cfg.get("language") or "en",
+                    initial_prompt=build_initial_prompt(self.config_store.get()),
+                    temperature=0,
+                    # beam 5 on base.en (accuracy, still fast on 8 cores);
+                    # beam 3 on heavier small.en to bound latency.
+                    beam_size=3 if model_name.startswith("small") else 5,
                     vad_filter=True,
-                    beam_size=1,
+                    vad_parameters={"min_silence_duration_ms": 400},
                     condition_on_previous_text=False,
                 )
                 text = "".join(seg.text for seg in segments).strip()

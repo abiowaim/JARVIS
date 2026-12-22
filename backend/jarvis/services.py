@@ -42,8 +42,8 @@ LEGACY_MODEL = "qwen3.5:4b"  # previous default; reasoning model, slow on CPU
 logger = logging.getLogger("jarvis")
 
 
-def trim_history(messages: list[dict], max_turns: int = 6) -> list[dict]:
-    """Keep system prompt + last ~6 turns; long history = slow prompt eval."""
+def trim_history(messages: list[dict], max_turns: int = 4) -> list[dict]:
+    """Keep system prompt + last ~4 turns; long history = slow prompt eval."""
     system = [m for m in messages if m.get("role") == "system"][:1]
     rest = [m for m in messages if m.get("role") != "system"]
     return system + rest[-(max_turns * 2):]
@@ -117,7 +117,7 @@ class OllamaClient:
             "keep_alive": "60m",
             "options": {"temperature": cfg.get("temperature", 0.7),
                         "num_ctx": 2048,
-                        "num_predict": 160,
+                        "num_predict": 120,
                         "num_thread": physical_cores()},
         }
         if "qwen3" in chosen:  # reasoning model: no silent thinking phase

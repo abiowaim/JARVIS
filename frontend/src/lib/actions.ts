@@ -1,8 +1,29 @@
 import { api, streamChat, errMsg } from './api';
 import { useStore } from '../store/store';
-import { startMicAnalyser, stopMicAnalyser, micLevel } from './audio';
+import { startMicAnalyser, stopMicAnalyser, micLevel, beginPcmCapture, endPcmCapture, cancelPcmCapture } from './audio';
+import { stripWakeWord } from './wake';
 
 const S = () => useStore.getState();
+
+let voicesReady = false;
+export function preloadVoices() {
+  if (!('speechSynthesis' in window) || voicesReady) return;
+  const load = () => { if (speechSynthesis.getVoices().length) voicesReady = true; };
+  load();
+  speechSynthesis.onvoiceschanged = load;
+}
+
+// Per-voice-turn latency breakdown, logged when JARVIS first speaks.
+let pendingLatency: { speechEndAt: number; silenceWaitMs: number; transcribeMs: number } | null = null;
+function logFirstSpoken() {
+  if (!pendingLatency) return;
+  const total = ((Date.now() - pendingLatency.speechEndAt) / 1000).toFixed(1);
+  S().addLog('info',
+    `Voice latency: silence-wait ${(pendingLatency.silenceWaitMs / 1000).toFixed(1)}s, ` +
+    `transcribe ${(pendingLatency.transcribeMs / 1000).toFixed(1)}s, ` +
+    `first spoken word ${total}s after you stopped speaking`);
+  pendingLatency = null;
+}
 
 export function speak(text: string, queue = false) {
   const cfg = S().config || {};
@@ -18,7 +39,7 @@ export function speak(text: string, queue = false) {
   const pref = voices.find((v) => /en[-_]GB/i.test(v.lang) && /male|george|ryan|daniel/i.test(v.name))
     || voices.find((v) => /^en/i.test(v.lang));
   if (pref) u.voice = pref;
-  u.onstart = () => S().set({ aiState: 'speaking' });
+  u.onstart = () => { S().set({ aiState: 'speaking' }); logFirstSpoken(); };
   u.onend = u.onerror = () => { if (S().aiState === 'speaking') S().set({ aiState: S().listening ? 'listening' : 'idle' }); };
   speechSynthesis.speak(u);
 }
@@ -57,7 +78,10 @@ export async function sendCommand(raw: string, confirm = false): Promise<void> {
         // Speak each complete sentence as soon as it lands (don't wait for
         // the next sentence to start — that added seconds of silence).
         const pending = acc.slice(spokenUpTo);
-        const m = pending.match(/^([\s\S]*?[.!?])\s+/);
+        // Speak on first complete sentence, or earlier at a clause break
+        // (comma/semicolon after 6+ words) so voice starts sooner.
+        const m = pending.match(/^([\s\S]*?[.!?])\s+/)
+          || pending.match(/^((?:\S+\s+){5,}\S+[,;:])\s+/);
         if (m && m[1].trim().length > 2) { speak(m[1], true); spokenUpTo += m[0].length; }
       }, (status) => { if (!acc) S().updateMessage(id, status); },
       (t) => S().addLog('info',
@@ -124,7 +148,7 @@ export async function sendCommand(raw: string, confirm = false): Promise<void> {
 const VAD_ON = 0.07;        // level that starts an utterance (sustained 2 polls)
 const VAD_OFF = 0.04;       // below this counts as silence
 const POLL_MS = 50;
-const SILENCE_MS = 700;    // trailing silence that ends an utterance
+const SILENCE_MS = 500;    // trailing silence that ends an utterance
 const MAX_UTTER_MS = 15000;
 const MIN_UTTER_MS = 400;
 const CONVO_WINDOW_MS = 30000;
@@ -135,7 +159,7 @@ const HALLUCINATIONS = new Set([
 
 let micStream: MediaStream | null = null;
 let vadTimer: ReturnType<typeof setInterval> | null = null;
-let recorder: MediaRecorder | null = null;
+let capturingUtterance = false;
 let convoUntil = 0;
 let processing = false;
 
@@ -149,91 +173,80 @@ function jarvisBusy(): boolean {
     || ('speechSynthesis' in window && speechSynthesis.speaking);
 }
 
-async function handleTranscript(rawText: string, durationMs: number, peak: number) {
+async function handleTranscript(rawText: string, durationMs: number, peak: number,
+                                latency?: { speechEndAt: number; silenceWaitMs: number; transcribeMs: number }) {
   const text = rawText.trim().replace(/\s+/g, ' ');
   if (!text) return;
+  // Always show what was heard, so mishearing is visible/diagnosable.
+  S().addLog('info', `Heard: "${text}"`);
   const norm = text.toLowerCase().replace(/[.!?,]+$/g, '').trim();
   if ((durationMs < 900 || peak < 0.12) && HALLUCINATIONS.has(norm)) {
     S().addLog('info', `Ignored likely silence artifact: "${text}"`);
     return;
   }
-  const word = wakeWord().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const m = text.match(new RegExp(`\\b${word}\\b[\\s,.:;!\\-]*`, 'i'));
+  const rest = stripWakeWord(text, wakeWord());
   const inConvo = Date.now() < convoUntil;
-  if (m && m.index !== undefined) {
-    const rest = text.slice(m.index + m[0].length).trim();
+  if (rest !== null) {
     convoUntil = Date.now() + CONVO_WINDOW_MS;
+    if (latency) pendingLatency = latency;
     if (rest) {
-      S().addLog('info', `Wake word heard → "${rest}"`);
       processing = true;
       try { await sendCommand(rest); } finally { processing = false; convoUntil = Date.now() + CONVO_WINDOW_MS; }
     } else {
       const reply = 'Always, Sir. How may I assist you?';
       S().addMessage('jarvis', reply);
-      S().addLog('info', `Wake word heard — listening for your command`);
       speak(reply);
     }
     return;
   }
   if (inConvo) {
     convoUntil = Date.now() + CONVO_WINDOW_MS;
+    if (latency) pendingLatency = latency;
     processing = true;
     try { await sendCommand(text); } finally { processing = false; convoUntil = Date.now() + CONVO_WINDOW_MS; }
     return;
   }
-  S().addLog('info', `Heard (no wake word): "${text}"`);
+  S().addLog('info', `(no wake word — say "${wakeWord()}, …" to command)`);
 }
 
 function startUtterance() {
-  if (!micStream || recorder) return;
-  const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4']
-    .find((t) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(t));
-  let rec: MediaRecorder;
-  try {
-    rec = new MediaRecorder(micStream, mime ? { mimeType: mime } : undefined);
-  } catch (e: any) {
-    S().addLog('warn', `MediaRecorder unavailable: ${e?.message || e}`);
-    return;
-  }
-  recorder = rec;
-  const chunks: Blob[] = [];
+  if (!micStream || capturingUtterance) return;
+  capturingUtterance = true;
+  beginPcmCapture(); // seeds with ~600ms pre-roll: "Jarvis" is not clipped
   const startedAt = Date.now();
   let lastLoud = Date.now();
   let peak = 0;
-  rec.ondataavailable = (ev) => { if (ev.data?.size) chunks.push(ev.data); };
-  rec.onstop = async () => {
-    recorder = null;
-    const durationMs = Date.now() - startedAt;
-    if (!S().listening || durationMs < MIN_UTTER_MS || !chunks.length) return;
-    const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
-    if (blob.size < 1200) return; // too small to contain speech
+  const watcher = setInterval(async () => {
+    if (!capturingUtterance) { clearInterval(watcher); return; }
+    const lvl = micLevel();
+    peak = Math.max(peak, lvl);
+    if (lvl >= VAD_OFF) lastLoud = Date.now();
+    const now = Date.now();
+    const silenceWaitMs = now - lastLoud;
+    if (silenceWaitMs < SILENCE_MS && now - startedAt < MAX_UTTER_MS && S().listening) return;
+    clearInterval(watcher);
+    capturingUtterance = false;
+    const durationMs = now - startedAt;
+    const blob = endPcmCapture();
+    if (!S().listening || durationMs < MIN_UTTER_MS || !blob || blob.size < 4000) return;
     processing = true;
     S().set({ aiState: 'thinking' });
     const transcribeStartedAt = Date.now();
     try {
       const res: any = await api.transcribe(blob);
-      const secs = ((res?.transcribe_ms ?? (Date.now() - transcribeStartedAt)) / 1000).toFixed(1);
-      S().addLog('info', `Voice: transcribed in ${secs}s`);
-      if (res?.success && res.text) await handleTranscript(String(res.text), durationMs, peak);
-      else if (res?.reason) S().addLog('warn', `Transcription: ${res.reason}`);
+      const transcribeMs = res?.transcribe_ms ?? (Date.now() - transcribeStartedAt);
+      if (res?.success && res.text) {
+        await handleTranscript(String(res.text), durationMs, peak,
+          { speechEndAt: lastLoud, silenceWaitMs, transcribeMs });
+      } else if (res?.success) {
+        S().addLog('info', 'Heard: (nothing clear — try speaking closer to the mic)');
+      } else if (res?.reason) S().addLog('warn', `Transcription: ${res.reason}`);
     } catch (e: any) {
       S().addLog('warn', `Transcription failed: ${errMsg(e)}`);
       S().toast('error', `Voice transcription failed: ${errMsg(e)}`);
     } finally {
       processing = false;
       if (S().listening && S().aiState === 'thinking') S().set({ aiState: 'listening' });
-    }
-  };
-  rec.start(250);
-  const watcher = setInterval(() => {
-    if (recorder !== rec) { clearInterval(watcher); return; }
-    const lvl = micLevel();
-    peak = Math.max(peak, lvl);
-    if (lvl >= VAD_OFF) lastLoud = Date.now();
-    const now = Date.now();
-    if (now - lastLoud >= SILENCE_MS || now - startedAt >= MAX_UTTER_MS || !S().listening) {
-      clearInterval(watcher);
-      try { rec.stop(); } catch { /* already stopped */ }
     }
   }, POLL_MS);
 }
@@ -243,8 +256,8 @@ export async function toggleListening(force?: boolean) {
   const next = force !== undefined ? force : !s.listening;
   if (!next) {
     if (vadTimer) { clearInterval(vadTimer); vadTimer = null; }
-    try { recorder?.stop(); } catch { /* noop */ }
-    recorder = null;
+    capturingUtterance = false;
+    cancelPcmCapture();
     micStream = null;
     convoUntil = 0;
     stopMicAnalyser();
@@ -282,7 +295,7 @@ export async function toggleListening(force?: boolean) {
   }
   let loudPolls = 0;
   vadTimer = setInterval(() => {
-    if (!S().listening || recorder || jarvisBusy()) { loudPolls = 0; return; }
+    if (!S().listening || capturingUtterance || jarvisBusy()) { loudPolls = 0; return; }
     if (micLevel() >= VAD_ON) {
       loudPolls += 1;
       if (loudPolls >= 2) { loudPolls = 0; startUtterance(); }

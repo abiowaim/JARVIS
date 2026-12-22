@@ -25,7 +25,7 @@ from .state import ConfigStore, Database, EventHub, default_data_dir, setup_logg
 from .vision import VisionService, classify_gesture, vision_status
 from .voice import VoiceService
 
-VERSION = "2.0.4"
+VERSION = "2.0.5"
 
 
 class CommandRequest(BaseModel):

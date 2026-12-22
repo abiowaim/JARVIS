@@ -54,6 +54,7 @@ export function SettingsModal() {
   const [accounts, setAccounts] = useState<any>(null);
   const [contacts, setContacts] = useState<any[]>([]);
   const [accBusy, setAccBusy] = useState(false);
+  const [sttBusy, setSttBusy] = useState(false);
   useEffect(() => {
     if (open && section === 'accounts' && accounts === null) {
       api.getAccounts().then((r: any) => {
@@ -249,7 +250,24 @@ export function SettingsModal() {
               <p className="status-line">Speech-to-text: <b>{voiceStatus?.stt
                 ? `${voiceStatus.stt.engine} (${voiceStatus.stt.model || 'base'}) — ${voiceStatus.stt.detail || (voiceStatus.stt.available ? 'available' : 'unavailable')}`
                 : 'unknown (backend offline?)'}</b></p>
-              <p className="hint">Click the mic once, then say "{g('voice.wake_word', 'Jarvis')}, open Chrome". First use downloads the speech model (~140MB). Replies use the Windows voice.</p>
+              <p className="hint">Click the mic once, then say "{g('voice.wake_word', 'Jarvis')}, open Chrome". Replies use the Windows voice. If words are misheard, switch to Accurate — it understands accents better.</p>
+              <Field label="Speech recognition model">
+                <select value={g('voice.stt_model', 'base.en')} onChange={(e) => put('voice.stt_model', e.target.value)}>
+                  <option value="base.en">Fast (base.en, ~140MB download)</option>
+                  <option value="small.en">Accurate (small.en, ~460MB download) — recommended if words are unclear</option>
+                </select>
+              </Field>
+              <button type="button" className="btn" disabled={sttBusy} onClick={async () => {
+                setSttBusy(true);
+                try {
+                  await api.putConfig({ voice: { stt_model: g('voice.stt_model', 'base.en') } });
+                  toast('info', 'Downloading/preparing speech model…');
+                  const r: any = await api.voiceWarmup();
+                  if (r?.success) { toast('success', `Speech model ready (${r.model || ''})`); set({ voiceStatus: await api.voiceStatus() }); }
+                  else toast('error', `Speech model failed: ${r?.reason || 'unknown'}`);
+                } catch (e: any) { toast('error', `Speech model failed: ${errMsg(e)}`); }
+                finally { setSttBusy(false); }
+              }}>{sttBusy ? 'Preparing…' : 'Download / prepare selected speech model'}</button>
               <Toggle label="Wake word enabled" value={g('voice.wake_word_enabled', true)} onChange={(v: boolean) => put('voice.wake_word_enabled', v)} />
               <Field label="Wake word"><input value={g('voice.wake_word', 'Jarvis')} onChange={(e) => put('voice.wake_word', e.target.value)} /></Field>
               <Toggle label="Text-to-speech replies" value={g('voice.tts_enabled', true)} onChange={(v: boolean) => put('voice.tts_enabled', v)} />

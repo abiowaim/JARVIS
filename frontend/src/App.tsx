@@ -8,7 +8,7 @@ import { VitalsPanel, HandPanel, ClockPanel, WeatherPanel, LogPanel, MemoryPanel
 import { SettingsModal, CommandDrawer, ConfirmDialog, SetupWizard } from './components/Modals';
 import { useStore, normalizeTelemetry } from './store/store';
 import { api, initBackendInfo, wsUrl, errMsg } from './lib/api';
-import { sendCommand, toggleListening, stopSpeaking, refreshWeather, refreshStatuses } from './lib/actions';
+import { sendCommand, toggleListening, stopSpeaking, refreshWeather, refreshStatuses, preloadVoices } from './lib/actions';
 
 function Logo() {
   return (
@@ -98,6 +98,7 @@ export default function App() {
     let wsTimer: any = null;
     const st = useStore.getState();
     st.addLog('info', 'J.A.R.V.I.S. interface initialised');
+    preloadVoices(); // so first spoken reply isn't delayed by voice loading
 
     const connectWs = () => {
       if (!alive) return;
@@ -187,7 +188,7 @@ export default function App() {
       <header className="topbar">
         <div className="brand"><Logo />
           <div><div className="brand-name">J.A.R.V.I.S.</div>
-            <div className="brand-sub">AI DESKTOP ASSISTANT · v2.0.4 · ClickLytics</div></div>
+            <div className="brand-sub">AI DESKTOP ASSISTANT · v2.0.5 · ClickLytics</div></div>
         </div>
         <nav className="tabs">
           {(['overview', 'memory', 'activity'] as const).map((t) => (

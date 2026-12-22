@@ -319,9 +319,9 @@ def test_chat_payload_fast_no_tools_think_off(client, app):
     assert payload["think"] is False
     assert payload["keep_alive"] == "60m"
     assert payload["options"]["num_ctx"] == 2048
-    assert payload["options"]["num_predict"] == 160
+    assert payload["options"]["num_predict"] == 120
     assert payload["options"]["num_thread"] >= 1
-    assert len(payload["messages"]) == 13  # system + last 6 turns
+    assert len(payload["messages"]) == 9  # system + last 4 turns (v2.0.5)
     assert trim_history(msgs)[0]["role"] == "system"
     fast = ollama.build_payload(msgs, model="qwen2.5:3b-instruct")
     assert "think" not in fast
