@@ -71,7 +71,14 @@ async function startBackend() {
 
   let cmd; let cmdArgs; let cwd;
   if (app.isPackaged) {
-    cmd = path.join(process.resourcesPath, 'backend', 'JARVIS-Backend.exe');
+    // PyInstaller onedir output is backend-dist/JARVIS-Backend/JARVIS-Backend.exe,
+    // copied by electron-builder to resources/backend/JARVIS-Backend/... .
+    // Check the nested path first, then a flat layout as fallback.
+    const candidates = [
+      path.join(process.resourcesPath, 'backend', 'JARVIS-Backend', 'JARVIS-Backend.exe'),
+      path.join(process.resourcesPath, 'backend', 'JARVIS-Backend.exe'),
+    ];
+    cmd = candidates.find((p) => fs.existsSync(p)) || candidates[0];
     cmdArgs = args;
     cwd = path.dirname(cmd);
   } else {
@@ -90,8 +97,22 @@ async function startBackend() {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...process.env, JARVIS_PORT: String(port), JARVIS_TOKEN: token, JARVIS_DATA_DIR: dataDir },
     });
-    backend.stdout.on('data', (d) => process.stdout.write(`[backend] ${d}`));
-    backend.stderr.on('data', (d) => process.stderr.write(`[backend] ${d}`));
+    // Persist backend output for diagnostics (never the auth token line).
+    let logStream = null;
+    try {
+      const logDir = path.join(app.getPath('userData'), 'logs');
+      fs.mkdirSync(logDir, { recursive: true });
+      logStream = fs.createWriteStream(path.join(logDir, 'backend.log'), { flags: 'a' });
+      logStream.write(`\n=== backend start ${new Date().toISOString()} cmd=${cmd} port=${port} ===\n`);
+    } catch { logStream = null; }
+    const writeLog = (d) => {
+      const text = String(d).split('\n')
+        .filter((line) => !line.includes('JARVIS_TOKEN='))
+        .join('\n');
+      if (logStream && text.trim()) logStream.write(`${text}\n`);
+    };
+    backend.stdout.on('data', (d) => { process.stdout.write(`[backend] ${d}`); writeLog(d); });
+    backend.stderr.on('data', (d) => { process.stderr.write(`[backend] ${d}`); writeLog(d); });
     backend.on('exit', (code) => {
       console.log(`[jarvis] backend exited (code ${code})`);
       backend = null;
