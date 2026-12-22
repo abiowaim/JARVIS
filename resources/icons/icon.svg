@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="42%" r="75%">
+      <stop offset="0%" stop-color="#0A2A4A"/>
+      <stop offset="60%" stop-color="#051A30"/>
+      <stop offset="100%" stop-color="#030B16"/>
+    </radialGradient>
+    <radialGradient id="core" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="45%" stop-color="#00F0FF"/>
+      <stop offset="100%" stop-color="#0077FF"/>
+    </radialGradient>
+    <linearGradient id="ring" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00F0FF"/>
+      <stop offset="100%" stop-color="#0077FF"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="496" height="496" rx="96" fill="url(#bg)"/>
+  <rect x="8" y="8" width="496" height="496" rx="96" fill="none" stroke="#00F0FF" stroke-opacity="0.35" stroke-width="4"/>
+  <!-- outer segmented ring -->
+  <circle cx="256" cy="256" r="196" fill="none" stroke="url(#ring)" stroke-width="17"
+          stroke-dasharray="250 58 150 58 250 58 150 58" stroke-linecap="round" transform="rotate(-38 256 256)"/>
+  <!-- mid dashed ring -->
+  <circle cx="256" cy="256" r="152" fill="none" stroke="#0077FF" stroke-width="9"
+          stroke-dasharray="26 30" stroke-opacity="0.9" transform="rotate(14 256 256)"/>
+  <!-- inner ring -->
+  <circle cx="256" cy="256" r="108" fill="none" stroke="#00F0FF" stroke-width="13"
+          stroke-dasharray="430 120 90 38" stroke-linecap="round" transform="rotate(122 256 256)"/>
+  <!-- tick marks -->
+  <g stroke="#00F0FF" stroke-width="10" stroke-linecap="round">
+    <line x1="256" y1="26" x2="256" y2="58"/>
+    <line x1="256" y1="454" x2="256" y2="486"/>
+    <line x1="26" y1="256" x2="58" y2="256"/>
+    <line x1="454" y1="256" x2="486" y2="256"/>
+  </g>
+  <!-- core -->
+  <circle cx="256" cy="256" r="64" fill="#00F0FF" fill-opacity="0.16"/>
+  <circle cx="256" cy="256" r="46" fill="url(#core)"/>
+  <circle cx="256" cy="256" r="19" fill="#FFFFFF"/>
+</svg>

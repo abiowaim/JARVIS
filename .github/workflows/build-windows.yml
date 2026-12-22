@@ -1,0 +1,141 @@
+# JARVIS v2.0.0 — Windows installer build (GitHub Actions)
+# Produces dist/JARVIS-Setup.exe (NSIS, per-user, unsigned) + SHA256SUMS.txt
+# as a downloadable workflow artifact, and attaches them to a GitHub Release
+# when a version tag (v*) is pushed.
+name: Build Windows Installer
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write # needed only for the optional release step on tags
+
+env:
+  CSC_IDENTITY_AUTO_DISCOVERY: "false" # unsigned build; no cert on CI
+
+jobs:
+  build-windows:
+    name: Build JARVIS-Setup.exe
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            frontend/package-lock.json
+
+      - name: Install backend dependencies + PyInstaller
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r backend/requirements.txt pyinstaller
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build backend (PyInstaller onedir -> backend-dist/JARVIS-Backend)
+        shell: pwsh
+        run: |
+          python -m PyInstaller --noconfirm --clean `
+            --distpath backend-dist `
+            --workpath build/pyinstaller `
+            backend/jarvis-backend.spec
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "backend-dist/JARVIS-Backend/JARVIS-Backend.exe")) {
+            Write-Error "backend-dist/JARVIS-Backend/JARVIS-Backend.exe was not produced"
+            exit 1
+          }
+
+      - name: Smoke-check backend executable
+        shell: pwsh
+        run: |
+          & "backend-dist/JARVIS-Backend/JARVIS-Backend.exe" --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install root dependencies
+        shell: pwsh
+        run: |
+          if (Test-Path package-lock.json) { npm ci } else { npm install }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install and build frontend
+        shell: pwsh
+        run: |
+          if (Test-Path frontend/package.json) {
+            Push-Location frontend
+            if (Test-Path package-lock.json) { npm ci } else { npm install }
+            if ($LASTEXITCODE -ne 0) { Pop-Location; exit $LASTEXITCODE }
+            npm run build
+            $code = $LASTEXITCODE
+            Pop-Location
+            if ($code -ne 0) { exit $code }
+          } else {
+            npm run build
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Package Electron app + NSIS installer
+        shell: pwsh
+        run: |
+          npx electron-builder --win nsis
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # electron-builder output dir is set in package.json (currently
+          # "release/"); normalise the deliverable into dist/ either way.
+          New-Item -ItemType Directory -Force dist | Out-Null
+          if (Test-Path "release/JARVIS-Setup.exe") {
+            Copy-Item "release/JARVIS-Setup.exe" "dist/JARVIS-Setup.exe" -Force
+          }
+          if (-not (Test-Path "dist/JARVIS-Setup.exe")) {
+            Write-Error "JARVIS-Setup.exe was not produced (checked dist/ and release/)"
+            Get-ChildItem dist, release -ErrorAction SilentlyContinue
+            exit 1
+          }
+
+      - name: Write SHA-256 checksums
+        shell: pwsh
+        run: |
+          $files = @("dist/JARVIS-Setup.exe", "backend-dist/JARVIS-Backend/JARVIS-Backend.exe")
+          $lines = foreach ($f in $files) {
+            if (Test-Path $f) {
+              $h = (Get-FileHash -Algorithm SHA256 $f).Hash.ToLower()
+              "$h  $f"
+            }
+          }
+          Set-Content -Encoding ascii "dist/SHA256SUMS.txt" $lines
+          Get-Content "dist/SHA256SUMS.txt"
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-Setup
+          path: |
+            dist/JARVIS-Setup.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      # Optional: publish to a GitHub Release when a v* tag is pushed.
+      - name: Attach installer to GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/JARVIS-Setup.exe
+            dist/SHA256SUMS.txt
+          generate_release_notes: true

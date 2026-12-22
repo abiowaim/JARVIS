@@ -1,0 +1,328 @@
+import { useEffect, useState } from 'react';
+import {
+  X, Settings as SettingsIcon, Cpu, Mic, Camera, Palette, Shield, Wrench, User,
+  AppWindow, Zap, Music, Trash2, Download, CheckCircle2, AlertTriangle, Loader2,
+  Play, Pause, SkipBack, SkipForward, Volume2, VolumeX, Globe, Code2, FileText,
+  FolderOpen, Calculator, Terminal, MonitorCog,
+} from 'lucide-react';
+import { useStore } from '../store/store';
+import { api, errMsg } from '../lib/api';
+import { sendCommand, toggleListening } from '../lib/actions';
+
+const getPath = (obj: any, path: string, fallback: any = '') => {
+  let cur = obj;
+  for (const k of path.split('.')) { if (cur == null) break; cur = cur[k]; }
+  if (cur !== undefined) return cur;
+  const flat = obj?.[path.split('.').pop()!];
+  return flat !== undefined ? flat : fallback;
+};
+const setPath = (obj: any, path: string, value: any) => {
+  const next = JSON.parse(JSON.stringify(obj || {}));
+  const parts = path.split('.');
+  let cur = next;
+  for (let i = 0; i < parts.length - 1; i++) { cur[parts[i]] = cur[parts[i]] || {}; cur = cur[parts[i]]; }
+  cur[parts[parts.length - 1]] = value;
+  return next;
+};
+
+function Field({ label, children, hint }: any) {
+  return <label className="field"><span>{label}</span>{children}{hint && <small>{hint}</small>}</label>;
+}
+function Toggle({ value, onChange, label }: any) {
+  return (
+    <button type="button" className={`toggle ${value ? 'on' : ''}`} onClick={() => onChange(!value)} aria-pressed={!!value}>
+      <span className="toggle-knob" /><span>{label}</span>
+    </button>
+  );
+}
+
+export function SettingsModal() {
+  const open = useStore((s) => s.settingsOpen);
+  const config = useStore((s) => s.config);
+  const aiStatus = useStore((s) => s.aiStatus);
+  const voiceStatus = useStore((s) => s.voiceStatus);
+  const visionStatus = useStore((s) => s.visionStatus);
+  const set = useStore((s) => s.set);
+  const toast = useStore((s) => s.toast);
+  const [section, setSection] = useState('general');
+  const [draft, setDraft] = useState<any>({});
+  const [saving, setSaving] = useState(false);
+  const [diag, setDiag] = useState<any[] | null>(null);
+  const [diagBusy, setDiagBusy] = useState(false);
+
+  useEffect(() => { if (open) setDraft(config || {}); }, [open, config]);
+  if (!open) return null;
+  const g = (p: string, fb: any = '') => getPath(draft, p, fb);
+  const put = (p: string, v: any) => setDraft((d: any) => setPath(d, p, v));
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      const saved = await api.putConfig(draft);
+      set({ config: saved && typeof saved === 'object' && Object.keys(saved).length ? saved : draft });
+      // Apply window-level settings through Electron IPC when available.
+      window.jarvisElectron?.setAlwaysOnTop(!!g('general.always_on_top', false));
+      window.jarvisElectron?.setFullscreen(!!g('general.fullscreen', false));
+      window.jarvisElectron?.setAutostart(!!g('general.autostart', false));
+      toast('success', 'Settings saved');
+      set({ settingsOpen: false });
+    } catch (e: any) {
+      toast('error', `Could not save settings: ${errMsg(e)}`);
+    } finally { setSaving(false); }
+  };
+  const runDiag = async () => {
+    setDiagBusy(true);
+    try {
+      const r: any = await api.diagnostics();
+      setDiag(r?.checks || r?.results || []);
+    } catch (e: any) { toast('error', `Diagnostics failed: ${errMsg(e)}`); setDiag([]); }
+    finally { setDiagBusy(false); }
+  };
+  const sections = [
+    ['general', User, 'General'], ['ai', Cpu, 'AI'], ['voice', Mic, 'Voice'],
+    ['camera', Camera, 'Camera'], ['appearance', Palette, 'Appearance'],
+    ['privacy', Shield, 'Privacy'], ['advanced', Wrench, 'Advanced'],
+  ] as const;
+  const models: string[] = aiStatus?.models || [];
+
+  return (
+    <div className="overlay" onClick={() => set({ settingsOpen: false })}>
+      <div className="modal settings-modal panel" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <h2><SettingsIcon size={17} /> Settings</h2>
+          <button className="icon-btn" onClick={() => set({ settingsOpen: false })}><X size={16} /></button>
+        </div>
+        <div className="settings-body">
+          <nav className="settings-nav">
+            {sections.map(([id, Icon, label]) => (
+              <button key={id} className={section === id ? 'active' : ''} onClick={() => setSection(id)}>
+                <Icon size={15} /> {label}
+              </button>
+            ))}
+          </nav>
+          <div className="settings-pane">
+            {section === 'general' && <>
+              <Field label="Assistant name"><input value={g('general.assistant_name', 'JARVIS')} onChange={(e) => put('general.assistant_name', e.target.value)} /></Field>
+              <Field label="Your name"><input value={g('user.name', '')} onChange={(e) => put('user.name', e.target.value)} placeholder="e.g. Adnan" /></Field>
+              <Field label="Language"><input value={g('general.language', 'en')} onChange={(e) => put('general.language', e.target.value)} /></Field>
+              <Toggle label="Start with Windows" value={g('general.autostart', false)} onChange={(v: boolean) => put('general.autostart', v)} />
+              <Toggle label="Always on top" value={g('general.always_on_top', false)} onChange={(v: boolean) => put('general.always_on_top', v)} />
+              <Toggle label="Fullscreen" value={g('general.fullscreen', false)} onChange={(v: boolean) => put('general.fullscreen', v)} />
+              <Toggle label="Minimize to tray" value={g('general.minimize_to_tray', true)} onChange={(v: boolean) => put('general.minimize_to_tray', v)} />
+            </>}
+            {section === 'ai' && <>
+              <p className="status-line">Ollama: <b className={(aiStatus?.ollama_running ?? aiStatus?.available) ? 'ok' : 'bad'}>{aiStatus ? ((aiStatus.ollama_running ?? aiStatus.available) ? 'running' : 'not running') : 'unknown (backend offline?)'}</b>
+                {(aiStatus?.current_model || aiStatus?.default_model) && <> · current model <b>{aiStatus.current_model || aiStatus.default_model}</b></>}</p>
+              <Field label="Model" hint={models.length ? undefined : 'No models reported by backend yet'}>
+                {models.length
+                  ? <select value={g('ai.model', aiStatus?.current_model || aiStatus?.default_model || models[0])} onChange={(e) => put('ai.model', e.target.value)}>{models.map((m) => <option key={m} value={m}>{m}</option>)}</select>
+                  : <input value={g('ai.model', 'qwen3.5:4b')} onChange={(e) => put('ai.model', e.target.value)} />}
+              </Field>
+              <Field label={`Temperature (${g('ai.temperature', 0.7)})`}>
+                <input type="range" min={0} max={1.5} step={0.05} value={g('ai.temperature', 0.7)} onChange={(e) => put('ai.temperature', Number(e.target.value))} />
+              </Field>
+              <Field label="Ollama URL"><input value={g('ai.ollama_url', 'http://127.0.0.1:11434')} onChange={(e) => put('ai.ollama_url', e.target.value)} /></Field>
+              <Field label="System prompt"><textarea rows={4} value={g('ai.system_prompt', '')} onChange={(e) => put('ai.system_prompt', e.target.value)} placeholder="You are JARVIS…" /></Field>
+            </>}
+            {section === 'voice' && <>
+              <p className="status-line">Voice service: <b>{voiceStatus ? JSON.stringify(voiceStatus).slice(0, 140) : 'unknown (backend offline?)'}</b></p>
+              <Toggle label="Wake word enabled" value={g('voice.wake_word_enabled', true)} onChange={(v: boolean) => put('voice.wake_word_enabled', v)} />
+              <Field label="Wake word"><input value={g('voice.wake_word', 'Jarvis')} onChange={(e) => put('voice.wake_word', e.target.value)} /></Field>
+              <Toggle label="Text-to-speech replies" value={g('voice.tts_enabled', true)} onChange={(v: boolean) => put('voice.tts_enabled', v)} />
+              <Field label={`Speech rate (${g('voice.rate', 1.02)})`}><input type="range" min={0.6} max={1.6} step={0.02} value={g('voice.rate', 1.02)} onChange={(e) => put('voice.rate', Number(e.target.value))} /></Field>
+              <Field label={`Speech pitch (${g('voice.pitch', 0.9)})`}><input type="range" min={0.5} max={1.5} step={0.05} value={g('voice.pitch', 0.9)} onChange={(e) => put('voice.pitch', Number(e.target.value))} /></Field>
+            </>}
+            {section === 'camera' && <>
+              <p className="status-line">Vision service: <b>{visionStatus ? JSON.stringify(visionStatus).slice(0, 140) : 'unknown (backend offline?)'}</b></p>
+              <Toggle label="Camera enabled" value={g('camera.enabled', true)} onChange={(v: boolean) => put('camera.enabled', v)} />
+              <Toggle label="Hand-gesture control" value={g('camera.gestures_enabled', false)} onChange={(v: boolean) => put('camera.gestures_enabled', v)} />
+              <Field label="Gesture sensitivity"><input type="range" min={0.1} max={1} step={0.05} value={g('camera.gesture_sensitivity', 0.6)} onChange={(e) => put('camera.gesture_sensitivity', Number(e.target.value))} /></Field>
+            </>}
+            {section === 'appearance' && <>
+              <Toggle label="Scanline overlay" value={g('appearance.scanlines', true)} onChange={(v: boolean) => { put('appearance.scanlines', v); document.body.classList.toggle('no-scanlines', !v); }} />
+              <Toggle label="Animations" value={g('appearance.animations', true)} onChange={(v: boolean) => { put('appearance.animations', v); document.body.classList.toggle('no-anim', !v); }} />
+              <Field label="Accent colour"><input type="color" value={g('appearance.accent', '#00f0ff')} onChange={(e) => { put('appearance.accent', e.target.value); document.documentElement.style.setProperty('--cyan', e.target.value); }} /></Field>
+            </>}
+            {section === 'privacy' && <>
+              <Toggle label="Desktop automation (open/close apps, media keys)" value={g('privacy.desktop_automation', false)} onChange={(v: boolean) => put('privacy.desktop_automation', v)} />
+              <Toggle label="Camera permission (hand tracking)" value={g('privacy.camera_permission', false)} onChange={(v: boolean) => put('privacy.camera_permission', v)} />
+              <Toggle label="Microphone permission (voice)" value={g('privacy.microphone_permission', false)} onChange={(v: boolean) => put('privacy.microphone_permission', v)} />
+              <Toggle label="Telemetry stays on this machine" value={g('privacy.telemetry_local_only', true)} onChange={(v: boolean) => put('privacy.telemetry_local_only', v)} />
+              <Toggle label="Share anonymous diagnostics" value={g('privacy.share_diagnostics', false)} onChange={(v: boolean) => put('privacy.share_diagnostics', v)} />
+              <p className="hint">JARVIS runs on this machine. Weather lookups are the only routine outbound request.</p>
+            </>}
+            {section === 'advanced' && <>
+              <Field label="Backend port (set by Electron at launch)"><input disabled value={useStore.getState().backendPort} /></Field>
+              <Toggle label="Desktop automation permission" value={g('privacy.desktop_automation', false)} onChange={(v: boolean) => put('privacy.desktop_automation', v)} />
+              <Toggle label="Debug logging" value={g('advanced.debug', false)} onChange={(v: boolean) => put('advanced.debug', v)} />
+              <div className="diag-head">
+                <h3>Diagnostics</h3>
+                <button className="btn" disabled={diagBusy} onClick={runDiag}>
+                  {diagBusy ? <Loader2 size={14} className="spin" /> : <Wrench size={14} />} Run diagnostics
+                </button>
+              </div>
+              {diag === null && <p className="hint">Checks backend, Ollama, voice, vision and system services.</p>}
+              {diag?.length === 0 && <p className="hint">No checks returned — is the backend running?</p>}
+              <ul className="diag-list">
+                {diag?.map((c: any, i: number) => (
+                  <li key={i} className={c.ok ? 'ok' : 'bad'}>
+                    {c.ok ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}
+                    <span><b>{c.name}</b>{c.detail ? ` — ${c.detail}` : ''}</span>
+                  </li>
+                ))}
+              </ul>
+            </>}
+          </div>
+        </div>
+        <div className="modal-foot">
+          <button className="btn ghost" onClick={() => set({ settingsOpen: false })}>Cancel</button>
+          <button className="btn primary" disabled={saving} onClick={save}>{saving ? 'Saving…' : 'Save settings'}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const APPS = [
+  ['Chrome', Globe], ['VS Code', Code2], ['Notepad', FileText], ['File Explorer', FolderOpen],
+  ['Calculator', Calculator], ['Terminal', Terminal], ['Spotify', Music], ['Settings', MonitorCog],
+] as const;
+const QUICK = ['/note', '/weather', '/camera', '/listen', '/vitals', '/memory', '/reminder', '/timer', '/settings', '/help'];
+
+export function CommandDrawer() {
+  const open = useStore((s) => s.drawerOpen);
+  const set = useStore((s) => s.set);
+  const [closeApp, setCloseApp] = useState('');
+  if (!open) return null;
+  const run = (cmd: string) => { set({ drawerOpen: false }); sendCommand(cmd); };
+  return (
+    <div className="drawer panel">
+      <div className="modal-head">
+        <h2><Zap size={16} /> Command Center</h2>
+        <button className="icon-btn" onClick={() => set({ drawerOpen: false })}><X size={16} /></button>
+      </div>
+      <h3><AppWindow size={14} /> Launch app</h3>
+      <div className="drawer-grid">
+        {APPS.map(([name, Icon]) => (
+          <button key={name} className="drawer-btn" onClick={() => run(`open ${name}`)}><Icon size={18} />{name}</button>
+        ))}
+      </div>
+      <h3><Zap size={14} /> Quick commands</h3>
+      <div className="chip-row">
+        {QUICK.map((q) => (
+          <button key={q} className="chip" onClick={() => {
+            if (q === '/camera') { set({ drawerOpen: false }); document.getElementById('hand-panel')?.scrollIntoView({ behavior: 'smooth' }); sendCommand('/camera'); }
+            else if (q === '/listen') { set({ drawerOpen: false }); toggleListening(); }
+            else run(q);
+          }}>{q}</button>
+        ))}
+      </div>
+      <h3><Music size={14} /> Media</h3>
+      <div className="chip-row">
+        <button className="chip" onClick={() => run('previous track')}><SkipBack size={14} /> Prev</button>
+        <button className="chip" onClick={() => run('play pause')}><Play size={14} /><Pause size={14} /> Play/Pause</button>
+        <button className="chip" onClick={() => run('next track')}><SkipForward size={14} /> Next</button>
+        <button className="chip" onClick={() => run('volume up')}><Volume2 size={14} /> Vol +</button>
+        <button className="chip" onClick={() => run('volume down')}><Volume2 size={14} /> Vol −</button>
+        <button className="chip" onClick={() => run('mute')}><VolumeX size={14} /> Mute</button>
+      </div>
+      <h3><Trash2 size={14} /> Close app (asks first)</h3>
+      <form className="inline-form" onSubmit={(e) => { e.preventDefault(); if (closeApp.trim()) run(`close ${closeApp.trim()}`); }}>
+        <input value={closeApp} onChange={(e) => setCloseApp(e.target.value)} placeholder="App name, e.g. Chrome" />
+        <button className="btn danger" type="submit">Close app</button>
+      </form>
+    </div>
+  );
+}
+
+export function ConfirmDialog() {
+  const pending = useStore((s) => s.pendingConfirm);
+  const set = useStore((s) => s.set);
+  if (!pending) return null;
+  return (
+    <div className="overlay">
+      <div className="modal panel confirm-modal">
+        <h2><AlertTriangle size={17} /> Confirm</h2>
+        <p>{pending.prompt}</p>
+        <p className="hint">Command: <code>{pending.text}</code></p>
+        <div className="modal-foot">
+          <button className="btn ghost" onClick={() => { set({ pendingConfirm: null }); useStore.getState().addLog('info', `Cancelled: ${pending.text}`); }}>Cancel</button>
+          <button className="btn danger" onClick={() => sendCommand(pending.text, true)}>Yes, do it</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function SetupWizard({ status, onDone }: { status: any; onDone: () => void }) {
+  const toast = useStore((s) => s.toast);
+  const downloads = useStore((s) => s.downloads);
+  const [automation, setAutomation] = useState(false);
+  const [busy, setBusy] = useState('');
+  const hw = status?.hardware || status?.system || {};
+  const ollama = status?.ollama || {};
+  const model = status?.default_model || status?.model || status?.recommended_model || ollama?.model || 'qwen3.5:4b';
+  const dl = Object.values(downloads)[0] as any;
+
+  const download = async () => {
+    setBusy('download');
+    try {
+      await api.downloadModel(model);
+      toast('success', `Model download started: ${model}`);
+    } catch {
+      try { await sendCommand(`/download-model ${model}`); }
+      catch (e: any) { toast('error', `Model download could not start: ${errMsg(e)}`); }
+    } finally { setBusy(''); }
+  };
+  const finish = async () => {
+    setBusy('finish');
+    try {
+      if (automation) {
+        const cfg: any = await api.getConfig().catch(() => ({}));
+        await api.putConfig({ ...cfg, privacy: { ...(cfg.privacy || {}), desktop_automation: true } });
+      }
+      await api.setupComplete({ desktop_automation: automation, model });
+      toast('success', 'Setup complete — welcome aboard.');
+      onDone();
+    } catch (e: any) { toast('error', `Could not finish setup: ${errMsg(e)}`); }
+    finally { setBusy(''); }
+  };
+  const rows: Array<[string, any]> = [
+    ['CPU', hw.cpu || hw.cpu_name || (hw.cpu_count ? `${hw.cpu_count} cores` : undefined)],
+    ['RAM', hw.ram_total_gb ? `${hw.ram_total_gb} GB` : hw.ram_gb ? `${hw.ram_gb} GB` : hw.ram],
+    ['GPU', hw.gpu], ['OS', hw.os || hw.platform], ['Disk free', hw.disk_free_gb ? `${hw.disk_free_gb} GB` : undefined],
+  ];
+  return (
+    <div className="overlay">
+      <div className="modal panel wizard-modal">
+        <div className="modal-head"><h2>Welcome to J.A.R.V.I.S.</h2><span className="badge">first-run setup</span></div>
+        <p className="hint">A quick check of this machine, then you're in. Everything runs locally.</p>
+        <h3>Hardware</h3>
+        <ul className="kv-list">
+          {rows.filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => <li key={k}><span>{k}</span><b>{String(v)}</b></li>)}
+          {!rows.some(([, v]) => v) && <li><span>Hardware</span><b>not reported by backend</b></li>}
+        </ul>
+        <h3>Local AI (Ollama)</h3>
+        <p className="status-line">
+          Status: <b className={ollama.running || status?.ollama_running || status?.ollama_present ? 'ok' : 'bad'}>
+            {ollama.running || status?.ollama_running || status?.ollama_present ? 'running' : 'not detected'}</b> · Model: <b>{model}</b>
+          {(ollama.model_installed || status?.model_installed || status?.model_present) ? ' · installed' : ' · not installed yet'}
+        </p>
+        {dl && <div className="seg-bar"><div className="seg-fill" style={{ width: `${Math.min(100, dl.percent || 0)}%` }} /></div>}
+        {dl && <p className="hint">Downloading {dl.name || model}: {Math.round(dl.percent || 0)}%</p>}
+        <button className="btn" disabled={busy === 'download'} onClick={download}>
+          {busy === 'download' ? <Loader2 size={14} className="spin" /> : <Download size={14} />} Download model ({model})
+        </button>
+        <h3>Permissions</h3>
+        <Toggle label="Allow desktop automation (open/close apps, media keys)" value={automation} onChange={setAutomation} />
+        <p className="hint">You can change this later in Settings → Advanced. Destructive actions always ask first.</p>
+        <div className="modal-foot">
+          <button className="btn ghost" onClick={onDone}>Skip for now</button>
+          <button className="btn primary" disabled={busy === 'finish'} onClick={finish}>
+            {busy === 'finish' ? 'Finishing…' : 'Finish setup'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

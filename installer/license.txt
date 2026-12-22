@@ -1,0 +1,58 @@
+J.A.R.V.I.S. AI Desktop Assistant
+Version 2.0.0
+Copyright (c) ClickLytics. All rights reserved.
+
+END USER LICENSE AGREEMENT (EULA)
+
+Please read this agreement before installing or using JARVIS. By installing
+or using the software you agree to the terms below. If you do not agree,
+do not install the software.
+
+1. LICENSE
+ClickLytics grants you a personal, non-exclusive, non-transferable license
+to install and use JARVIS on computers you own or control, for your own
+personal or internal business use.
+
+2. RESTRICTIONS
+You may not sell, rent, lease, or redistribute JARVIS or this installer as
+your own product, remove or alter copyright or branding notices, or use the
+software to break the law or to harm other people or their property. JARVIS
+can automate actions on your computer (for example opening applications or
+files) only with the permissions you grant it; you remain responsible for
+the commands you give it and for confirming actions it proposes.
+
+3. THIRD-PARTY COMPONENTS
+JARVIS bundles open-source components (including Electron, React, FastAPI
+and others) and can download AI models (for example via Ollama). Those
+components and models remain under their own licenses, listed in
+THIRD-PARTY-NOTICES.txt included with the software. Nothing in this
+agreement limits your rights under those licenses.
+
+4. PRIVACY
+JARVIS is designed to run locally. Your configuration, memory notes,
+reminders and logs are stored on your computer under
+%LOCALAPPDATA%\JARVIS. Optional features you enable (such as weather
+lookups or downloading AI models) contact the relevant third-party service
+only to provide that feature. See the User Guide for details.
+
+5. NO WARRANTY
+JARVIS is provided "AS IS", without warranty of any kind, express or
+implied, including fitness for a particular purpose. AI responses can be
+inaccurate; verify important information independently. To the maximum
+extent permitted by law, ClickLytics is not liable for any damages arising
+from the use or inability to use the software, including data loss.
+
+6. UNSIGNED INSTALLER / WINDOWS SMARTSCREEN
+This installer is not code-signed. Windows SmartScreen may show a
+"Windows protected your PC" warning when you run it. This is expected for
+unsigned software. Only proceed (More info -> Run anyway) if you obtained
+JARVIS-Setup.exe from a source you trust, such as the official ClickLytics
+release, and, where a SHA-256 checksum is published, it matches your file.
+
+7. TERMINATION
+This license ends automatically if you breach its terms. You may end it at
+any time by uninstalling JARVIS and deleting its user-data folder.
+
+JARVIS is an independent product by ClickLytics and is not affiliated with
+or endorsed by Marvel, Disney, or any film or comic property. "J.A.R.V.I.S."
+is used here as the product name of this assistant software.

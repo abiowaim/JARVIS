@@ -1,0 +1,399 @@
+"""FastAPI application: REST + WebSocket surface for JARVIS."""
+from __future__ import annotations
+
+import asyncio
+import json
+import secrets
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import psutil
+from fastapi import FastAPI, File, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from pydantic import BaseModel, Field
+
+from . import platform_auto
+from .commands import CommandRouter
+from .diagnostics import run_diagnostics
+from .services import TOOL_SCHEMA, OllamaClient, WeatherService
+from .state import ConfigStore, Database, EventHub, default_data_dir, setup_logging, telemetry
+from .vision import VisionService, classify_gesture, vision_status
+from .voice import VoiceService
+
+VERSION = "2.0.0"
+
+
+class CommandRequest(BaseModel):
+    text: str
+    confirm: bool = False
+
+
+class MemoryIn(BaseModel):
+    content: str
+    category: str = "general"
+    pinned: bool = False
+
+
+class NoteIn(BaseModel):
+    content: str
+    title: str = ""
+    category: str = "general"
+    pinned: bool = False
+
+
+class ReminderIn(BaseModel):
+    text: str
+    due_at: str
+
+
+class TodoIn(BaseModel):
+    text: str
+    priority: str = "normal"
+    done: bool = False
+
+
+class ChatIn(BaseModel):
+    messages: list[dict] = Field(default_factory=list)
+    message: str | None = None
+    model: str | None = None
+    tools: bool = False
+
+
+class PullIn(BaseModel):
+    model: str | None = None
+    consent: bool = False
+
+
+class SpeakIn(BaseModel):
+    text: str
+
+
+class GestureIn(BaseModel):
+    landmarks: list[Any]
+
+
+def create_app(data_dir: str | Path | None = None, token: str | None = None,
+               ollama_transport=None, weather_transport=None) -> FastAPI:
+    data_path = Path(data_dir).expanduser() if data_dir else default_data_dir()
+    data_path.mkdir(parents=True, exist_ok=True)
+    logger = setup_logging(data_path)
+    config_store = ConfigStore(data_path)
+    db = Database(data_path)
+    hub = EventHub()
+    ollama = OllamaClient(config_store, transport=ollama_transport)
+    weather = WeatherService(data_path, config_store, transport=weather_transport)
+    voice = VoiceService(config_store, logger)
+    vision = VisionService(hub, logger)
+    router = CommandRouter(db, config_store, hub, ollama, weather, logger)
+    auth_token = token or secrets.token_urlsafe(24)
+
+    async def reminder_checker():
+        while True:
+            try:
+                for table, item in db.due_items():
+                    db.update(table, item["id"], {"done": 1})
+                    kind = "reminder" if table == "reminders" else "timer"
+                    label = item.get("text") or item.get("label") or kind
+                    hub.publish(kind, {"id": item["id"], "text": label, "item": item})
+                    hub.publish("log", {"level": "info", "message": f"{kind.capitalize()} fired: {label}"})
+                    logger.info("%s fired id=%s", kind, item["id"])
+            except Exception:  # noqa: BLE001
+                logger.exception("reminder checker error")
+            await asyncio.sleep(1.0)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        task = asyncio.create_task(reminder_checker())
+        logger.info("JARVIS backend started (data dir: %s)", data_path)
+        hub.publish("log", {"level": "info", "message": "JARVIS backend online."})
+        try:
+            yield
+        finally:
+            task.cancel()
+            vision.stop()
+            logger.info("JARVIS backend stopped")
+
+    app = FastAPI(title="J.A.R.V.I.S.", version=VERSION, lifespan=lifespan)
+    app.add_middleware(CORSMiddleware, allow_origins=["http://127.0.0.1", "http://localhost", "null"],
+                       allow_methods=["*"], allow_headers=["*"])
+    app.state.data_dir = data_path
+    app.state.token = auth_token
+    app.state.config_store = config_store
+    app.state.db = db
+    app.state.hub = hub
+    app.state.ollama = ollama
+    app.state.weather = weather
+    app.state.router = router
+    app.state.logger = logger
+
+    def authorised(request: Request) -> bool:
+        supplied = request.headers.get("x-jarvis-token") or request.query_params.get("token")
+        return bool(supplied) and secrets.compare_digest(supplied, auth_token)
+
+    @app.middleware("http")
+    async def auth_middleware(request: Request, call_next):
+        if request.url.path in ("/health",) or request.method == "OPTIONS":
+            return await call_next(request)
+        if request.url.path.startswith("/api/") and not authorised(request):
+            return JSONResponse({"detail": "unauthorised: missing or invalid X-Jarvis-Token"}, status_code=401)
+        return await call_next(request)
+
+    # ---- health / telemetry -------------------------------------------------
+    @app.get("/health")
+    async def health():
+        return {"status": "ok", "service": "jarvis-backend", "version": VERSION}
+
+    @app.get("/api/telemetry")
+    async def get_telemetry():
+        return telemetry()
+
+    @app.get("/api/apps")
+    async def list_apps():
+        return {"apps": platform_auto.discover_apps(), "allowlist": sorted(platform_auto.APP_ALLOWLIST),
+                "windows": platform_auto.IS_WINDOWS}
+
+    # ---- config -------------------------------------------------------------
+    @app.get("/api/config")
+    async def get_config():
+        return config_store.get()
+
+    @app.put("/api/config")
+    async def put_config(patch: dict):
+        updated = config_store.update(patch or {})
+        hub.publish("config", {"updated": True})
+        return updated
+
+    # ---- generic CRUD -------------------------------------------------------
+    def crud_routes(prefix: str, table: str, model, fields: tuple[str, ...]):
+        @app.get(prefix, name=f"list_{table}")
+        async def list_items(search: str | None = None, q: str | None = None,
+                             category: str | None = None,
+                             pinned: bool | None = None, done: bool | None = None):
+            return {"items": db.list(table, search=search or q, category=category, pinned=pinned, done=done)}
+
+        async def create_item(payload):
+            data = payload.model_dump()
+            for bool_field in ("pinned", "done"):
+                if bool_field in data:
+                    data[bool_field] = int(bool(data[bool_field]))
+            return db.create(table, data)
+
+        create_item.__annotations__ = {"payload": model}
+        app.post(prefix, name=f"create_{table}", status_code=201)(create_item)
+
+        @app.get(prefix + "/{item_id}", name=f"get_{table}")
+        async def get_item(item_id: int):
+            item = db.get(table, item_id)
+            return item or JSONResponse({"detail": "not found"}, status_code=404)
+
+        @app.put(prefix + "/{item_id}", name=f"update_{table}")
+        async def update_item(item_id: int, patch: dict):
+            clean = {k: (int(v) if k in ("pinned", "done") and isinstance(v, bool) else v)
+                     for k, v in (patch or {}).items() if k in fields}
+            item = db.update(table, item_id, clean)
+            return item or JSONResponse({"detail": "not found"}, status_code=404)
+
+        @app.patch(prefix + "/{item_id}", name=f"patch_{table}")
+        async def patch_item(item_id: int, patch: dict):
+            return await update_item(item_id, patch)
+
+        @app.delete(prefix + "/{item_id}", name=f"delete_{table}")
+        async def delete_item(item_id: int):
+            if db.delete(table, item_id):
+                return {"deleted": True, "id": item_id}
+            return JSONResponse({"detail": "not found"}, status_code=404)
+
+    crud_routes("/api/memory", "memories", MemoryIn, ("content", "category", "pinned"))
+    crud_routes("/api/notes", "notes", NoteIn, ("title", "content", "category", "pinned"))
+    crud_routes("/api/reminders", "reminders", ReminderIn, ("text", "due_at", "done"))
+    crud_routes("/api/todos", "todos", TodoIn, ("text", "priority", "done"))
+
+    @app.get("/api/timers")
+    async def list_timers(done: bool | None = None):
+        return {"items": db.list("timers", done=done)}
+
+    @app.delete("/api/timers/{item_id}")
+    async def delete_timer(item_id: int):
+        return {"deleted": db.delete("timers", item_id), "id": item_id}
+
+    # ---- command ------------------------------------------------------------
+    @app.post("/api/command")
+    async def command(payload: CommandRequest):
+        result = await router.handle(payload.text, confirm=payload.confirm)
+        hub.publish("command", {"text": payload.text[:200], "action": result.get("action"),
+                                "success": result.get("success")})
+        return result
+
+    # ---- AI -----------------------------------------------------------------
+    @app.get("/api/ai/status")
+    async def ai_status():
+        return await ollama.status()
+
+    @app.get("/api/ai/tools")
+    async def ai_tools():
+        return {"tools": TOOL_SCHEMA}
+
+    @app.post("/api/ai/chat")
+    async def ai_chat(payload: ChatIn):
+        messages = payload.messages or ([{"role": "user", "content": payload.message}] if payload.message else [])
+        if not messages:
+            return JSONResponse({"detail": "messages or message required"}, status_code=422)
+
+        async def stream():
+            async for chunk in ollama.chat_stream(messages, model=payload.model, tools=payload.tools):
+                if chunk["type"] == "token" and chunk.get("content"):
+                    hub.publish("assistant_token", {"content": chunk["content"]})
+                yield f"data: {json.dumps(chunk)}\n\n"
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(stream(), media_type="text/event-stream")
+
+    @app.post("/api/ai/pull")
+    async def ai_pull(payload: PullIn):
+        cfg = config_store.get()
+        model = payload.model or cfg.get("ai", {}).get("model", "qwen3.5:4b")
+        if not (payload.consent or cfg.get("ai", {}).get("allow_model_download")):
+            return JSONResponse(
+                {"success": False, "reason": "Model download requires consent: pass consent=true or enable ai.allow_model_download."},
+                status_code=403)
+        status = await ollama.status()
+        if status["available"] and model in status["models"]:
+            return {"success": True, "model": model, "already_present": True}
+        if not status["available"]:
+            return JSONResponse({"success": False, "reason": status.get("detail", "Ollama offline")}, status_code=503)
+
+        async def run_pull():
+            async for event in ollama.pull_stream(model):
+                hub.publish("download_progress" if event["type"] != "error" else "log",
+                            event if event["type"] != "error" else {"level": "error", "message": event["detail"]})
+            hub.publish("download_progress", {"model": model, "status": "complete", "percent": 100})
+
+        asyncio.create_task(run_pull())
+        return {"success": True, "model": model, "started": True}
+
+    # ---- weather ------------------------------------------------------------
+    @app.get("/api/weather")
+    async def get_weather(latitude: float | None = None, longitude: float | None = None,
+                          location: str | None = None):
+        return await weather.current(latitude=latitude, longitude=longitude, location=location)
+
+    @app.get("/api/weather/search")
+    async def weather_search(q: str):
+        return await weather.search(q)
+
+    # ---- voice --------------------------------------------------------------
+    @app.get("/api/voice/status")
+    async def get_voice_status():
+        return voice.status()
+
+    @app.post("/api/voice/transcribe")
+    async def transcribe(file: UploadFile = File(...)):
+        data = await file.read()
+        result = await asyncio.to_thread(voice.transcribe, data)
+        return result if result["success"] else JSONResponse(result, status_code=503)
+
+    @app.post("/api/voice/speak")
+    async def speak(payload: SpeakIn):
+        wav, status = await asyncio.to_thread(voice.speak, payload.text)
+        if wav is None:
+            return JSONResponse(status, status_code=503)
+        return Response(content=wav, media_type="audio/wav")
+
+    # ---- vision -------------------------------------------------------------
+    @app.get("/api/vision/status")
+    async def get_vision_status():
+        return {**vision_status(), "running": vision.running, "last_gesture": vision.last_gesture}
+
+    @app.post("/api/vision/start")
+    async def vision_start():
+        cfg = config_store.get()
+        if not cfg.get("privacy", {}).get("camera_permission"):
+            return JSONResponse({"success": False,
+                                 "reason": "Camera permission is disabled. Enable privacy.camera_permission first."},
+                                status_code=403)
+        result = vision.start(int(cfg.get("camera", {}).get("device_index", 0)))
+        return result if result["success"] else JSONResponse(result, status_code=503)
+
+    @app.post("/api/vision/stop")
+    async def vision_stop():
+        return vision.stop()
+
+    @app.post("/api/vision/classify")
+    async def vision_classify(payload: GestureIn):
+        result = classify_gesture(payload.landmarks)
+        hub.publish("gesture", result)
+        return result
+
+    # ---- diagnostics / setup ------------------------------------------------
+    @app.get("/api/diagnostics")
+    async def diagnostics():
+        return await run_diagnostics(db, config_store, ollama, data_path)
+
+    @app.get("/api/setup/status")
+    async def setup_status():
+        vm = psutil.virtual_memory()
+        disk = psutil.disk_usage("C:\\" if platform_auto.IS_WINDOWS else "/")
+        ai = await ollama.status()
+        return {
+            "setup_complete": bool(config_store.get().get("setup_complete")),
+            "hardware": {"ram_total_gb": round(vm.total / 1e9, 1), "cpu_count": psutil.cpu_count(),
+                         "disk_free_gb": round(disk.free / 1e9, 1)},
+            "ollama_present": ai["available"], "model_present": ai["model_present"],
+            "default_model": ai["default_model"], "voice": voice.status(), "vision": vision_status(),
+        }
+
+    @app.post("/api/setup/complete")
+    async def setup_complete():
+        config_store.update({"setup_complete": True})
+        hub.publish("log", {"level": "info", "message": "First-run setup completed."})
+        return {"success": True, "setup_complete": True}
+
+    # ---- websocket ----------------------------------------------------------
+    @app.websocket("/ws")
+    async def websocket_endpoint(ws: WebSocket):
+        supplied = ws.headers.get("x-jarvis-token") or ws.query_params.get("token")
+        if not supplied or not secrets.compare_digest(supplied, auth_token):
+            await ws.close(code=4401)
+            return
+        await ws.accept()
+        queue = hub.subscribe()
+        await ws.send_json({"type": "connected", "data": {"version": VERSION}})
+
+        async def sender():
+            while True:
+                event = await queue.get()
+                await ws.send_json(event)
+
+        async def telemetry_loop():
+            while True:
+                await ws.send_json({"type": "telemetry", "data": telemetry()})
+                await asyncio.sleep(1.0)
+
+        async def receiver():
+            while True:
+                message = await ws.receive_text()
+                try:
+                    payload = json.loads(message)
+                except json.JSONDecodeError:
+                    continue
+                if payload.get("type") == "command" and payload.get("text"):
+                    result = await router.handle(str(payload["text"]), confirm=bool(payload.get("confirm")))
+                    await ws.send_json({"type": "command_result", "data": result})
+                elif payload.get("type") == "ping":
+                    await ws.send_json({"type": "pong", "data": {}})
+
+        tasks = [asyncio.create_task(sender()), asyncio.create_task(telemetry_loop()),
+                 asyncio.create_task(receiver())]
+        try:
+            done, _pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+            for task in done:
+                if task.exception() and not isinstance(task.exception(), WebSocketDisconnect):
+                    logger.debug("websocket task ended: %s", task.exception())
+        finally:
+            for task in tasks:
+                task.cancel()
+            hub.unsubscribe(queue)
+
+    return app

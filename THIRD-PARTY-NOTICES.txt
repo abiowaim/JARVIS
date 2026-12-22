@@ -1,0 +1,76 @@
+THIRD-PARTY NOTICES - J.A.R.V.I.S. AI Desktop Assistant v2.0.0
+Publisher: ClickLytics
+
+JARVIS is built with open-source components. Each remains under its own
+license; full texts are available from the upstream projects listed.
+Optional voice/vision components are included only when installed.
+
+Electron - MIT License
+React / React DOM - MIT License
+Three.js - MIT License
+Vite - MIT License
+TypeScript - Apache License 2.0
+zustand - MIT License
+Lucide icons - ISC License
+electron-builder - MIT License
+NSIS installer system - zlib/libpng License
+Orbitron, JetBrains Mono, Inter fonts (via Fontsource) - SIL Open Font License 1.1
+FastAPI - MIT License
+Starlette - BSD-3-Clause License
+Uvicorn - BSD-3-Clause License
+Pydantic - MIT License
+HTTPX - BSD-3-Clause License
+psutil - BSD-3-Clause License
+cryptography - Apache-2.0 / BSD-3-Clause License
+websockets - BSD-3-Clause License
+PyInstaller - GPL-2.0-or-later with bootloader exception
+Python - Python Software Foundation License
+OpenCV - Apache License 2.0
+MediaPipe - Apache License 2.0
+faster-whisper - MIT License
+Piper TTS - MIT License
+OpenWakeWord - Apache License 2.0
+Ollama - MIT License (not bundled; user-installed)
+Qwen model weights - license on the model page (downloaded via Ollama)
+Open-Meteo weather data - CC BY 4.0. Attribution: Weather data by Open-Meteo.com.
+
+UPSTREAM PROJECTS
+--------------------------------------------------------------------------------
+Electron: github.com/electron/electron (Chromium: BSD-3-Clause et al.)
+React: github.com/facebook/react
+Three.js: github.com/mrdoob/three.js
+Vite: github.com/vitejs/vite
+TypeScript: github.com/microsoft/TypeScript
+zustand: github.com/pmndrs/zustand
+Lucide: github.com/lucide-icons/lucide
+electron-builder: github.com/electron-userland/electron-builder
+Fonts: github.com/theleagueof/orbitron ; github.com/JetBrains/JetBrainsMono ;
+  github.com/rsms/inter (packaged via Fontsource)
+FastAPI: github.com/fastapi/fastapi
+Starlette: github.com/encode/starlette
+Uvicorn: github.com/encode/uvicorn
+Pydantic: github.com/pydantic/pydantic
+HTTPX: github.com/encode/httpx
+psutil: github.com/giampaolo/psutil
+cryptography: github.com/pyca/cryptography
+websockets: github.com/python-websockets/websockets
+PyInstaller: github.com/pyinstaller/pyinstaller
+Python: python.org
+OpenCV: github.com/opencv/opencv
+MediaPipe: github.com/google-ai-edge/mediapipe
+faster-whisper: github.com/SYSTRAN/faster-whisper
+CTranslate2 (MIT): github.com/OpenNMT/CTranslate2
+Whisper weights, OpenAI (MIT): github.com/openai/whisper
+Piper: github.com/rhasspy/piper (voice models carry their own licenses)
+OpenWakeWord: github.com/dscripka/openWakeWord (pre-trained models may
+  carry additional terms; check upstream)
+ONNX Runtime (MIT): github.com/microsoft/onnxruntime
+NumPy (BSD-3-Clause): github.com/numpy/numpy
+Ollama: the Ollama project on GitHub (ollama organization, ollama repo)
+Qwen models: Ollama model library, qwen3.5 page (default qwen3.5:4b);
+  weights downloaded by the user, not redistributed in the installer.
+Open-Meteo weather service: the Open-Meteo website (CC BY 4.0 data).
+
+All product names are trademarks of their respective owners. JARVIS is an
+independent product by ClickLytics, not affiliated with or endorsed by
+Marvel, Disney, OpenAI, Google, Meta, Microsoft, or the Qwen team.

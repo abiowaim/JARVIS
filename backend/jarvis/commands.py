@@ -1,0 +1,364 @@
+"""Deterministic command router with safe calculator and unit conversion."""
+from __future__ import annotations
+
+import ast
+import math
+import operator
+import re
+from datetime import datetime, timedelta, timezone
+from urllib.parse import quote_plus
+
+from . import platform_auto
+from .state import telemetry
+
+WEBSITES = {
+    "google": "https://www.google.com", "youtube": "https://www.youtube.com",
+    "github": "https://github.com", "gmail": "https://mail.google.com",
+    "facebook": "https://www.facebook.com", "instagram": "https://www.instagram.com",
+    "twitter": "https://x.com", "x": "https://x.com", "whatsapp": "https://web.whatsapp.com",
+    "chatgpt": "https://chatgpt.com", "wikipedia": "https://www.wikipedia.org",
+    "amazon": "https://www.amazon.com", "netflix": "https://www.netflix.com",
+    "linkedin": "https://www.linkedin.com", "reddit": "https://www.reddit.com",
+    "hajvery": "https://hajverycollege.com", "hajvery college": "https://hajverycollege.com",
+}
+
+HELP_TEXT = (
+    "I can open apps and websites, search the web, control media and volume, tell the time, date, "
+    "battery and system status, remember and recall facts, take notes, set reminders and timers, "
+    "manage to-dos, report the weather, calculate, convert units, and toggle camera/microphone. "
+    "Try: 'open chrome', 'remind me in 10 minutes to stretch', 'what is 15% of 240', 'weather in Lahore'."
+)
+
+_OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+        ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod,
+        ast.Pow: operator.pow, ast.USub: operator.neg, ast.UAdd: operator.pos}
+_FUNCS = {"sqrt": math.sqrt, "abs": abs, "round": round, "sin": math.sin, "cos": math.cos,
+          "tan": math.tan, "log": math.log, "log10": math.log10, "floor": math.floor, "ceil": math.ceil}
+_CONSTS = {"pi": math.pi, "e": math.e}
+
+
+def safe_eval(expr: str) -> float:
+    """Evaluate an arithmetic expression via AST whitelist. Raises ValueError."""
+    expr = expr.strip().replace("^", "**").replace(",", "")
+    expr = re.sub(r"(\d+(?:\.\d+)?)\s*%\s*of\s*", r"(\1/100)*", expr, flags=re.I)
+    expr = re.sub(r"(\d+(?:\.\d+)?)\s*%", r"(\1/100)", expr)
+    if not expr or len(expr) > 200 or re.search(r"[;_'\"]|__", expr):
+        raise ValueError("invalid expression")
+    tree = ast.parse(expr, mode="eval")
+
+    def walk(node):
+        if isinstance(node, ast.Expression):
+            return walk(node.body)
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+                return float(node.value)
+            raise ValueError("only numbers allowed")
+        if isinstance(node, ast.BinOp) and type(node.op) in _OPS:
+            left, right = walk(node.left), walk(node.right)
+            if isinstance(node.op, ast.Pow) and abs(right) > 100:
+                raise ValueError("exponent too large")
+            return _OPS[type(node.op)](left, right)
+        if isinstance(node, ast.UnaryOp) and type(node.op) in _OPS:
+            return _OPS[type(node.op)](walk(node.operand))
+        if isinstance(node, ast.Name) and node.id in _CONSTS:
+            return _CONSTS[node.id]
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _FUNCS \
+                and not node.keywords:
+            return float(_FUNCS[node.func.id](*[walk(a) for a in node.args]))
+        raise ValueError("disallowed expression")
+
+    result = walk(tree)
+    if not math.isfinite(result):
+        raise ValueError("result is not finite")
+    return result
+
+
+_UNITS = {  # unit -> (dimension, factor to base)
+    "km": ("length", 1000.0), "kilometer": ("length", 1000.0), "kilometers": ("length", 1000.0),
+    "m": ("length", 1.0), "meter": ("length", 1.0), "meters": ("length", 1.0), "metre": ("length", 1.0),
+    "cm": ("length", 0.01), "mm": ("length", 0.001),
+    "mile": ("length", 1609.344), "miles": ("length", 1609.344), "mi": ("length", 1609.344),
+    "yard": ("length", 0.9144), "yards": ("length", 0.9144), "foot": ("length", 0.3048),
+    "feet": ("length", 0.3048), "ft": ("length", 0.3048), "inch": ("length", 0.0254),
+    "inches": ("length", 0.0254), "in": ("length", 0.0254),
+    "kg": ("mass", 1.0), "kilogram": ("mass", 1.0), "kilograms": ("mass", 1.0),
+    "g": ("mass", 0.001), "gram": ("mass", 0.001), "grams": ("mass", 0.001),
+    "lb": ("mass", 0.45359237), "lbs": ("mass", 0.45359237), "pound": ("mass", 0.45359237),
+    "pounds": ("mass", 0.45359237), "ounce": ("mass", 0.028349523125), "ounces": ("mass", 0.028349523125),
+    "l": ("volume", 1.0), "liter": ("volume", 1.0), "liters": ("volume", 1.0), "litre": ("volume", 1.0),
+    "ml": ("volume", 0.001), "gallon": ("volume", 3.785411784), "gallons": ("volume", 3.785411784),
+}
+
+
+def convert_units(value: float, from_unit: str, to_unit: str) -> float:
+    f, t = from_unit.lower(), to_unit.lower()
+    temps = {"c", "celsius", "f", "fahrenheit", "k", "kelvin"}
+    if f in temps and t in temps:
+        celsius = {"c": value, "celsius": value,
+                   "f": (value - 32) * 5 / 9, "fahrenheit": (value - 32) * 5 / 9,
+                   "k": value - 273.15, "kelvin": value - 273.15}[f]
+        return {"c": celsius, "celsius": celsius, "f": celsius * 9 / 5 + 32,
+                "fahrenheit": celsius * 9 / 5 + 32, "k": celsius + 273.15, "kelvin": celsius + 273.15}[t]
+    if f not in _UNITS or t not in _UNITS:
+        raise ValueError(f"unknown unit '{from_unit}' or '{to_unit}'")
+    if _UNITS[f][0] != _UNITS[t][0]:
+        raise ValueError("incompatible units")
+    return value * _UNITS[f][1] / _UNITS[t][1]
+
+
+def _fmt_num(v: float) -> str:
+    return str(int(v)) if float(v).is_integer() and abs(v) < 1e15 else f"{v:.6g}"
+
+
+def parse_reminder(text: str, now: datetime | None = None) -> tuple[datetime, str] | None:
+    """Parse 'remind me in N minutes/hours/seconds to X' and '... tomorrow at H PM to X'."""
+    now = now or datetime.now(timezone.utc)
+    local_now = datetime.now().astimezone()
+    m = re.search(r"remind me in (\d+(?:\.\d+)?)\s*(second|minute|hour|day)s?\s*(?:to\s+)?(.+)", text, re.I)
+    if m:
+        amount, unit, what = float(m.group(1)), m.group(2).lower(), m.group(3).strip(" .")
+        delta = {"second": timedelta(seconds=amount), "minute": timedelta(minutes=amount),
+                 "hour": timedelta(hours=amount), "day": timedelta(days=amount)}[unit]
+        return now + delta, what
+    m = re.search(r"remind me (tomorrow|today)?\s*at (\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:to\s+)?(.+)", text, re.I)
+    if m:
+        day_word, hour, minute, ampm, what = m.group(1), int(m.group(2)), int(m.group(3) or 0), m.group(4), m.group(5).strip(" .")
+        if ampm:
+            if ampm.lower() == "pm" and hour < 12:
+                hour += 12
+            if ampm.lower() == "am" and hour == 12:
+                hour = 0
+        target = local_now.replace(hour=hour % 24, minute=minute, second=0, microsecond=0)
+        if (day_word and day_word.lower() == "tomorrow") or target <= local_now:
+            target += timedelta(days=1)
+        return target.astimezone(timezone.utc), what
+    return None
+
+
+class CommandRouter:
+    def __init__(self, db, config_store, hub, ollama, weather, logger):
+        self.db, self.config_store, self.hub = db, config_store, hub
+        self.ollama, self.weather, self.logger = ollama, weather, logger
+
+    def _result(self, reply, action="none", success=True, data=None, **extra):
+        return {"reply": reply, "action": action, "success": success, "data": data or {}, **extra}
+
+    async def handle(self, text: str, confirm: bool = False) -> dict:
+        raw = (text or "").strip()
+        cfg = self.config_store.get()
+        sir = cfg.get("user", {}).get("address_form", "Sir")
+        if not raw:
+            return self._result(f"I didn't catch that, {sir}.", success=False)
+        low = re.sub(r"^(jarvis|hey jarvis|ok jarvis)[,\s]+", "", raw.lower()).strip(" .!?")
+        self.hub.publish("log", {"level": "info", "message": f"Command received: {raw[:200]}"})
+
+        # Greetings / presence
+        if low in ("are you there", "you there", "hello", "hi", "hey", "good morning",
+                   "good afternoon", "good evening", "jarvis"):
+            if "there" in low:
+                return self._result(f"Always, {sir}. At your service.", "greeting")
+            return self._result(f"Good day, {sir}. How may I assist?", "greeting")
+        if low in ("help", "what can you do", "commands"):
+            return self._result(HELP_TEXT, "help")
+
+        # Power actions (confirmation-gated)
+        m = re.match(r"(lock|sleep|restart|reboot|shutdown|shut down)( the (pc|computer|system|laptop))?$", low)
+        if m:
+            action = {"reboot": "restart", "shut down": "shutdown"}.get(m.group(1), m.group(1))
+            if not confirm:
+                return self._result(f"Shall I {action} the system, {sir}? Please confirm.",
+                                    "power", success=False, data={"power_action": action},
+                                    needs_confirmation=True)
+            res = platform_auto.power_action(action, cfg)
+            return self._result(f"{action.capitalize()} initiated, {sir}." if res["success"] else res["reason"],
+                                "power", success=res["success"], data=res)
+
+        # Camera / microphone toggles -> frontend event
+        m = re.match(r"(turn (on|off)|enable|disable|start|stop|toggle)\s+(the\s+)?(camera|microphone|mic)$", low)
+        if m:
+            device = "camera" if m.group(4) == "camera" else "microphone"
+            verb = m.group(1)
+            enabled = verb in ("turn on", "enable", "start")
+            if verb == "toggle":
+                enabled = not cfg.get("camera" if device == "camera" else "privacy", {}).get(
+                    "enabled" if device == "camera" else "microphone_permission", False)
+            if device == "camera":
+                self.config_store.update({"camera": {"enabled": enabled}, "privacy": {"camera_permission": enabled}})
+            else:
+                self.config_store.update({"privacy": {"microphone_permission": enabled}})
+            self.hub.publish("device_toggle", {"device": device, "enabled": enabled})
+            return self._result(f"{device.capitalize()} {'on' if enabled else 'off'}, {sir}.",
+                                f"{device}_toggle", data={"device": device, "enabled": enabled})
+
+        # Media / volume
+        media_map = {"play": "media_play_pause", "pause": "media_play_pause", "resume": "media_play_pause",
+                     "next": "media_next", "next song": "media_next", "skip": "media_next",
+                     "previous": "media_prev", "prev": "media_prev", "previous song": "media_prev"}
+        if low in media_map or low in ("play music", "pause music", "stop music"):
+            key = "media_stop" if low == "stop music" else media_map.get(low.replace(" music", ""), "media_play_pause")
+            res = platform_auto.send_media_key(key, cfg)
+            return self._result("Done, " + sir + "." if res["success"] else res["reason"],
+                                "media", success=res["success"], data=res)
+        m = re.match(r"(volume (up|down)|turn (up|down) the volume|increase volume|decrease volume|mute|unmute)$", low)
+        if m:
+            action = "volume_mute" if "mute" in low else (
+                "volume_up" if ("up" in low or "increase" in low) else "volume_down")
+            res = platform_auto.send_media_key(action, cfg)
+            return self._result("Done, " + sir + "." if res["success"] else res["reason"],
+                                "volume", success=res["success"], data=res)
+        m = re.match(r"(set )?volume( to)? (\d{1,3})%?$", low)
+        if m:
+            res = platform_auto.set_volume(int(m.group(3)), cfg)
+            return self._result(f"Volume set to {m.group(3)}%, {sir}." if res["success"] else res["reason"],
+                                "volume", success=res["success"], data=res)
+
+        # Time / date / battery / status
+        if re.search(r"\b(what time|time is it|current time)\b", low):
+            now = datetime.now().astimezone()
+            return self._result(f"It is {now.strftime('%I:%M %p').lstrip('0')}, {sir}.", "time",
+                                data={"time": now.isoformat()})
+        if re.search(r"\b(what('s| is) (the )?date|today'?s date|what day)\b", low):
+            now = datetime.now().astimezone()
+            return self._result(f"Today is {now.strftime('%A, %B %d, %Y')}, {sir}.", "date",
+                                data={"date": now.date().isoformat()})
+        if "battery" in low:
+            batt = telemetry()["battery"]
+            if batt is None:
+                return self._result(f"No battery detected on this system, {sir}.", "battery", data={"battery": None})
+            plugged = " and charging" if batt["plugged"] else ""
+            return self._result(f"Battery is at {batt['percent']:.0f}%{plugged}, {sir}.", "battery", data={"battery": batt})
+        if re.search(r"\b(system status|status report|how is the system|cpu|memory usage|ram usage)\b", low):
+            t = telemetry()
+            reply = (f"CPU at {t['cpu_percent']:.0f}%, memory at {t['memory']['percent']:.0f}% "
+                     f"({t['memory']['used'] / 1e9:.1f} of {t['memory']['total'] / 1e9:.1f} GB), {sir}.")
+            if t["disk"]:
+                reply += f" Disk {t['disk']['percent']:.0f}% full."
+            return self._result(reply, "system_status", data={"telemetry": t})
+
+        # Memory: remember / recall / forget
+        m = re.match(r"remember( that)? (.+)", raw, re.I)
+        if m:
+            item = self.db.create("memories", {"content": m.group(2).strip(), "category": "general", "pinned": 0})
+            return self._result(f"Noted, {sir}. I'll remember that.", "remember", data={"memory": item})
+        m = re.match(r"(what do you remember( about)?|recall|do you remember)( .+)?", low)
+        if m and ("remember" in low or low.startswith("recall")):
+            query = re.sub(r"^about\s+","",(m.group(3) or "").strip())
+            items = self.db.list("memories", search=query or None, limit=10)
+            if not items:
+                return self._result(f"I have nothing stored about that yet, {sir}.", "recall", data={"memories": []})
+            listing = "; ".join(i["content"] for i in items)
+            return self._result(f"Here's what I recall, {sir}: {listing}", "recall", data={"memories": items})
+        m = re.match(r"forget( about)? (.+)", low)
+        if m:
+            items = self.db.list("memories", search=m.group(2).strip(), limit=50)
+            for i in items:
+                self.db.delete("memories", i["id"])
+            return self._result(f"Forgotten, {sir}." if items else f"Nothing matched, {sir}.",
+                                "forget", data={"deleted": len(items)})
+
+        # Notes / todos
+        m = re.match(r"(take a note|note|write down)[:\s]+(.+)", raw, re.I)
+        if m:
+            item = self.db.create("notes", {"title": "", "content": m.group(2).strip()})
+            return self._result(f"Note saved, {sir}.", "note", data={"note": item})
+        m = re.match(r"add (to )?(my )?(to-?do|task)s?( list)?[:\s]+(.+)", raw, re.I)
+        if m:
+            item = self.db.create("todos", {"text": m.group(5).strip()})
+            return self._result(f"Added to your to-do list, {sir}.", "todo", data={"todo": item})
+
+        # Reminders / timers
+        if low.startswith("remind me"):
+            parsed = parse_reminder(raw)
+            if parsed:
+                due, what = parsed
+                item = self.db.create("reminders", {"text": what, "due_at": due.isoformat(), "done": 0})
+                return self._result(f"I'll remind you to {what}, {sir}.", "reminder", data={"reminder": item})
+            return self._result(f"I couldn't parse that reminder, {sir}. Try 'remind me in 10 minutes to …'.",
+                                "reminder", success=False)
+        m = re.match(r"(set a )?timer( for)? (\d+(?:\.\d+)?)\s*(second|minute|hour)s?( called (.+))?$", low)
+        if m:
+            amount, unit = float(m.group(3)), m.group(4)
+            seconds = amount * {"second": 1, "minute": 60, "hour": 3600}[unit]
+            ends = datetime.now(timezone.utc) + timedelta(seconds=seconds)
+            item = self.db.create("timers", {"label": (m.group(6) or "Timer").strip(),
+                                             "ends_at": ends.isoformat(), "duration_seconds": seconds, "done": 0})
+            return self._result(f"Timer set for {_fmt_num(amount)} {unit}{'s' if amount != 1 else ''}, {sir}.",
+                                "timer", data={"timer": item})
+
+        # Weather
+        m = re.match(r"(what('s| is) the )?weather( like)?( in| at)? ?(.*)$", low)
+        if m:
+            place = (m.group(5) or "").strip() or None
+            w = await self.weather.current(location=place)
+            if not w.get("success"):
+                return self._result(w.get("reason", "Weather unavailable."), "weather", success=False, data=w)
+            unit = "°F" if w.get("units") == "imperial" else "°C"
+            cached = " (cached)" if w.get("cached") else ""
+            return self._result(
+                f"{w.get('location') or 'Local'}: {w.get('condition')}, {_fmt_num(w['temperature']) if w.get('temperature') is not None else '—'}{unit}, "
+                f"humidity {w.get('humidity')}%, wind {w.get('wind_speed')}, {sir}.{cached}",
+                "weather", data={"weather": w})
+
+        # Unit conversion
+        m = re.search(r"convert (-?\d+(?:\.\d+)?)\s*([a-z]+) (to|in) ([a-z]+)", low) or \
+            re.search(r"(-?\d+(?:\.\d+)?)\s*([a-z]+) (to|in) ([a-z]+)$", low)
+        if m:
+            try:
+                value = convert_units(float(m.group(1)), m.group(2), m.group(4))
+                return self._result(f"{m.group(1)} {m.group(2)} is {_fmt_num(value)} {m.group(4)}, {sir}.",
+                                    "convert", data={"value": value})
+            except ValueError as exc:
+                return self._result(f"I can't convert that, {sir}: {exc}.", "convert", success=False)
+
+        # Calculator
+        m = re.match(r"(calculate|compute|what is|what's|solve) (.+)", low)
+        expr_candidate = m.group(2) if m else (low if re.fullmatch(r"[\d\s\.\+\-\*/\(\)%\^]+", low) and re.search(r"\d\s*[\+\-\*/\^%]", low) else None)
+        if expr_candidate and re.search(r"\d", expr_candidate):
+            try:
+                value = safe_eval(expr_candidate)
+                return self._result(f"That is {_fmt_num(value)}, {sir}.", "calculate", data={"value": value})
+            except (ValueError, ZeroDivisionError, OverflowError):
+                if m:
+                    return self._result(f"I couldn't calculate that safely, {sir}.", "calculate", success=False)
+
+        # Search web
+        m = re.match(r"search( the web| google)?( for)? (.+)", raw, re.I)
+        if m:
+            query = m.group(3).strip()
+            url = f"https://www.google.com/search?q={quote_plus(query)}"
+            res = platform_auto.open_url(url, cfg)
+            return self._result(f"Searching for '{query}', {sir}." if res["success"] else res["reason"],
+                                "search_web", success=res["success"], data={"url": url, **res})
+
+        # Open website / app
+        m = re.match(r"open (.+)", low)
+        if m:
+            target = m.group(1).strip()
+            if target in WEBSITES or re.match(r"[\w-]+\.(com|org|net|io|pk|co|edu|gov)(/\S*)?$", target):
+                url = WEBSITES.get(target, "https://" + target)
+                res = platform_auto.open_url(url, cfg)
+                return self._result(f"Opening {target}, {sir}." if res["success"] else res["reason"],
+                                    "open_website", success=res["success"], data={"url": url, **res})
+            app_key = target.replace("visual studio code", "vscode").replace("google chrome", "chrome") \
+                            .replace("microsoft edge", "edge").replace("file explorer", "explorer")
+            if app_key in platform_auto.APP_ALLOWLIST:
+                res = platform_auto.launch_app(app_key, cfg)
+                return self._result(f"Opening {app_key}, {sir}." if res["success"] else res["reason"],
+                                    "open_app", success=res["success"], data=res)
+            return self._result(f"'{target}' isn't in my allowlist of apps or known websites, {sir}.",
+                                "open", success=False)
+
+        # Unknown -> Ollama if available, else graceful message.
+        status = await self.ollama.status()
+        if status["available"]:
+            system = (f"You are J.A.R.V.I.S., a helpful desktop assistant. Address the user as '{sir}'. "
+                      "Be concise and capable.")
+            result = await self.ollama.chat(
+                [{"role": "system", "content": system}, {"role": "user", "content": raw}])
+            if result["success"] and result["reply"]:
+                return self._result(result["reply"], "ai_chat", data={"model": status["default_model"]})
+            return self._result(result.get("error", "The AI model didn't respond."), "ai_chat", success=False)
+        return self._result(
+            f"I don't have a built-in command for that, {sir}, and the local AI (Ollama) is offline. "
+            "Start Ollama or type 'help' for what I can do directly.",
+            "unknown", success=False, data={"ollama": status})

@@ -1,0 +1,9 @@
+# Optional heavy dependencies: voice, vision, wake word.
+# The backend runs fully without these and reports them as unavailable.
+opencv-python==4.10.0.84
+mediapipe==0.10.20
+faster-whisper==1.1.0
+piper-tts==1.2.0
+openwakeword==0.6.0
+sounddevice==0.5.1
+numpy==1.26.4

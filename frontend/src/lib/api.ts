@@ -1,0 +1,128 @@
+// Backend API client. Contract: base http://127.0.0.1:<port>, header X-Jarvis-Token.
+// Port/token come from Electron preload IPC; in a plain browser we fall back to
+// ?port=&token= query params, then localStorage, then port 8765 (no token).
+export interface BackendInfo { port: number; token: string }
+declare global {
+  interface Window {
+    jarvisElectron?: {
+      getBackendInfo: () => Promise<BackendInfo | null>;
+      minimize: () => void; maximize: () => void; close: () => void;
+      setAlwaysOnTop: (v: boolean) => void; setFullscreen: (v: boolean) => void;
+      setAutostart: (v: boolean) => void;
+      onPushToTalk: (cb: () => void) => void;
+      isElectron: boolean;
+    };
+  }
+}
+let info: BackendInfo = (() => {
+  const q = new URLSearchParams(location.search);
+  const port = Number(q.get('port') || localStorage.getItem('jarvis-port') || 8765);
+  const token = q.get('token') || localStorage.getItem('jarvis-token') || '';
+  return { port: Number.isFinite(port) && port > 0 ? port : 8765, token };
+})();
+export const getBackendInfo = () => info;
+export async function initBackendInfo(): Promise<BackendInfo> {
+  try {
+    const fromElectron = await window.jarvisElectron?.getBackendInfo();
+    if (fromElectron?.port) info = fromElectron;
+  } catch { /* browser fallback stays */ }
+  return info;
+}
+export const baseUrl = () => `http://127.0.0.1:${info.port}`;
+export const wsUrl = () => `ws://127.0.0.1:${info.port}/ws?token=${encodeURIComponent(info.token)}`;
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status = 0) { super(message); this.status = status; }
+}
+
+async function request<T = any>(path: string, init: RequestInit = {}, timeoutMs = 15000): Promise<T> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(baseUrl() + path, {
+      ...init,
+      signal: ctrl.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(info.token ? { 'X-Jarvis-Token': info.token } : {}),
+        ...(init.headers || {}),
+      },
+    });
+    const text = await res.text();
+    let data: any = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
+    if (!res.ok) {
+      const msg = data?.detail || data?.error || data?.message || `HTTP ${res.status} on ${path}`;
+      throw new ApiError(typeof msg === 'string' ? msg : JSON.stringify(msg), res.status);
+    }
+    return data as T;
+  } catch (e: any) {
+    if (e instanceof ApiError) throw e;
+    if (e?.name === 'AbortError') throw new ApiError(`Backend timed out on ${path} (${timeoutMs}ms)`);
+    throw new ApiError(`Backend unreachable at ${baseUrl()} — ${e?.message || e}`);
+  } finally { clearTimeout(timer); }
+}
+
+export const api = {
+  health: () => request('/health', {}, 4000),
+  telemetry: () => request('/api/telemetry', {}, 6000),
+  command: (text: string, confirm = false) =>
+    request('/api/command', { method: 'POST', body: JSON.stringify({ text, confirm }) }, 120000),
+  getConfig: () => request('/api/config'),
+  putConfig: (cfg: any) => request('/api/config', { method: 'PUT', body: JSON.stringify(cfg) }),
+  aiStatus: () => request('/api/ai/status', {}, 8000),
+  weather: (q?: string) => request('/api/weather' + (q ? `?q=${encodeURIComponent(q)}` : ''), {}, 20000),
+  weatherSearch: (q: string) => request(`/api/weather/search?q=${encodeURIComponent(q)}`, {}, 15000),
+  memoryList: (q?: string) => request('/api/memory' + (q ? `?q=${encodeURIComponent(q)}` : '')),
+  memoryAdd: (content: string, pinned = false) =>
+    request('/api/memory', { method: 'POST', body: JSON.stringify({ content, pinned }) }),
+  memoryUpdate: (id: string | number, patch: any) =>
+    request(`/api/memory/${encodeURIComponent(String(id))}`, { method: 'PUT', body: JSON.stringify(patch) }),
+  memoryDelete: (id: string | number) =>
+    request(`/api/memory/${encodeURIComponent(String(id))}`, { method: 'DELETE' }),
+  diagnostics: () => request('/api/diagnostics', {}, 60000),
+  setupStatus: () => request('/api/setup/status', {}, 10000),
+  setupComplete: (payload: any = {}) =>
+    request('/api/setup/complete', { method: 'POST', body: JSON.stringify(payload) }),
+  voiceStatus: () => request('/api/voice/status', {}, 8000),
+  visionStatus: () => request('/api/vision/status', {}, 8000),
+  // Explicit user click = consent for the model download.
+  downloadModel: (model?: string) =>
+    request('/api/ai/pull', { method: 'POST', body: JSON.stringify({ model, consent: true }) }, 30000),
+  visionStart: () => request('/api/vision/start', { method: 'POST', body: '{}' }, 20000),
+  visionStop: () => request('/api/vision/stop', { method: 'POST', body: '{}' }, 10000),
+};
+
+/** Stream POST /api/ai/chat (SSE: data: {token} ... {done}). */
+export async function streamChat(message: string, onToken: (t: string) => void): Promise<string> {
+  const res = await fetch(baseUrl() + '/api/ai/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(info.token ? { 'X-Jarvis-Token': info.token } : {}) },
+    body: JSON.stringify({ message }),
+  });
+  if (!res.ok || !res.body) throw new ApiError(`AI chat failed: HTTP ${res.status}`, res.status);
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = ''; let full = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    const lines = buf.split('\n'); buf = lines.pop() || '';
+    for (const line of lines) {
+      const s = line.trim();
+      if (!s.startsWith('data:')) continue;
+      const payload = s.slice(5).trim();
+      if (!payload || payload === '[DONE]') continue;
+      try {
+        const obj = JSON.parse(payload);
+        const tok = obj.token ?? obj.text ?? obj.content ?? '';
+        if (tok) { full += tok; onToken(tok); }
+        if (obj.error) throw new ApiError(String(obj.error));
+      } catch (e) { if (e instanceof ApiError) throw e; /* ignore keep-alive lines */ }
+    }
+  }
+  return full;
+}
+export const errMsg = (e: any) => (e instanceof Error ? e.message : String(e));
