@@ -28,7 +28,7 @@ function SegBar({ value, tone }: { value: number | null | undefined; tone?: stri
     </div>
   );
 }
-const fmtUptime = (s?: number) => {
+const fmtUptime = (s?: number | null) => {
   if (s == null) return '—';
   const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
   return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`;
@@ -46,12 +46,15 @@ export function VitalsPanel() {
   return (
     <Panel title="System Vitals" icon={<Cpu size={14} />}>
       {!t && <p className="hint">{connected ? 'Waiting for telemetry…' : 'Backend offline — telemetry unavailable. Retrying…'}</p>}
-      {row(<Cpu size={13} />, 'CPU', t ? `${t.cpu_percent.toFixed(0)}%` : '—', t?.cpu_percent)}
-      {row(<MemoryStick size={13} />, 'RAM', t ? `${t.ram_used_gb.toFixed(1)} / ${t.ram_total_gb.toFixed(0)} GB · ${t.ram_percent.toFixed(0)}%` : '—', t?.ram_percent)}
+      {row(<Cpu size={13} />, 'CPU', t?.cpu_percent != null ? `${t.cpu_percent.toFixed(0)}%` : '—', t?.cpu_percent)}
+      {row(<MemoryStick size={13} />, 'RAM',
+        t?.ram_percent != null
+          ? `${t.ram_used_gb?.toFixed(1) ?? '—'} / ${t.ram_total_gb?.toFixed(0) ?? '—'} GB · ${t.ram_percent.toFixed(0)}%`
+          : '—', t?.ram_percent)}
       {row(t?.battery_charging ? <BatteryCharging size={13} /> : <Battery size={13} />, 'Battery',
         t?.battery_percent == null ? 'n/a (desktop)' : `${t.battery_percent.toFixed(0)}%${t.battery_charging ? ' · charging' : ''}`,
         t?.battery_percent)}
-      {row(<HardDrive size={13} />, 'Disk', t ? `${t.disk_percent.toFixed(0)}% used` : '—', t?.disk_percent)}
+      {row(<HardDrive size={13} />, 'Disk', t?.disk_percent != null ? `${t.disk_percent.toFixed(0)}% used` : '—', t?.disk_percent)}
       <div className="vital-foot"><Clock3 size={13} /> Uptime <b>{fmtUptime(t?.uptime_seconds)}</b></div>
     </Panel>
   );
@@ -185,12 +188,12 @@ export function WeatherPanel() {
       {w ? (
         <>
           <div className="weather-main">
-            <div><div className="weather-temp">{Math.round(w.temp_c)}°C</div>
+            <div><div className="weather-temp">{w.temp_c != null ? `${Math.round(w.temp_c)}°C` : '—'}</div>
               <div className="weather-cond">{w.condition}</div></div>
             <div className="weather-meta">
-              <span><Thermometer size={12} /> feels {Math.round(w.feels_like_c ?? w.temp_c)}°C</span>
-              <span><Droplets size={12} /> {w.humidity}%</span>
-              <span><Wind size={12} /> {w.wind_kph} km/h</span>
+              <span><Thermometer size={12} /> feels {(w.feels_like_c ?? w.temp_c) != null ? `${Math.round(w.feels_like_c ?? w.temp_c)}°C` : '—'}</span>
+              <span><Droplets size={12} /> {w.humidity ?? '—'}%</span>
+              <span><Wind size={12} /> {w.wind_kph ?? '—'} km/h</span>
             </div>
           </div>
           <div className="weather-loc">{w.location}</div>
@@ -204,7 +207,7 @@ export function WeatherPanel() {
           {Array.isArray(w.daily) && w.daily.length > 0 && (
             <div className="weather-strip">
               {w.daily.slice(0, 5).map((d: any, i: number) => (
-                <div key={i}><span>{d.day || d.date || ''}</span><b>{Math.round(d.max_c ?? d.temp_c)}°/{Math.round(d.min_c ?? d.temp_c)}°</b></div>
+                <div key={i}><span>{d.day || d.date || ''}</span><b>{(d.max_c ?? d.temp_c) != null ? Math.round(d.max_c ?? d.temp_c) : '—'}°/{(d.min_c ?? d.temp_c) != null ? Math.round(d.min_c ?? d.temp_c) : '—'}°</b></div>
               ))}
             </div>
           )}

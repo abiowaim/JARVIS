@@ -22,7 +22,7 @@ from .state import ConfigStore, Database, EventHub, default_data_dir, setup_logg
 from .vision import VisionService, classify_gesture, vision_status
 from .voice import VoiceService
 
-VERSION = "2.0.0"
+VERSION = "2.0.2"
 
 
 class CommandRequest(BaseModel):
@@ -288,9 +288,23 @@ def create_app(data_dir: str | Path | None = None, token: str | None = None,
     async def get_voice_status():
         return voice.status()
 
+    @app.post("/api/voice/warmup")
+    async def voice_warmup():
+        """Preload the speech model (downloads ~140MB on first use)."""
+        result = await asyncio.to_thread(voice.warmup)
+        return result if result["success"] else JSONResponse(result, status_code=503)
+
     @app.post("/api/voice/transcribe")
-    async def transcribe(file: UploadFile = File(...)):
-        data = await file.read()
+    async def transcribe(request: Request):
+        # Frontend posts raw audio bytes (webm/opus from MediaRecorder);
+        # multipart upload with a `file` field is also accepted.
+        content_type = request.headers.get("content-type", "")
+        if content_type.startswith("multipart/form-data"):
+            form = await request.form()
+            upload = form.get("file")
+            data = await upload.read() if upload is not None else b""
+        else:
+            data = await request.body()
         result = await asyncio.to_thread(voice.transcribe, data)
         return result if result["success"] else JSONResponse(result, status_code=503)
 

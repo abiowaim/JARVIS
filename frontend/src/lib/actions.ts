@@ -1,6 +1,6 @@
 import { api, streamChat, errMsg } from './api';
 import { useStore } from '../store/store';
-import { startMicAnalyser, stopMicAnalyser } from './audio';
+import { startMicAnalyser, stopMicAnalyser, micLevel } from './audio';
 
 const S = () => useStore.getState();
 
@@ -53,7 +53,7 @@ export async function sendCommand(raw: string, confirm = false): Promise<void> {
     const reply = res?.reply || res?.message || (res?.success ? 'Done.' : 'Command completed with no reply.');
     s.addMessage('jarvis', reply);
     s.addLog(res?.success === false ? 'warn' : 'info', `Command "${text}" → ${res?.action || 'ok'}`);
-    if (res?.data?.weather) s.set({ weather: res.data.weather });
+    if (res?.data?.weather) s.set({ weather: normalizeWeather(res.data.weather) });
     s.set({ aiState: 'idle' });
     speak(reply);
   } catch (e: any) {
@@ -82,23 +82,143 @@ export async function sendCommand(raw: string, confirm = false): Promise<void> {
   }
 }
 
-let recognition: any = null;
-/** Wake-word / push-to-talk toggle. Uses Web Speech recognition when the
- *  runtime provides it; otherwise opens the mic for level metering and is
- *  honest that transcription needs the backend voice service. */
+// ---- Always-listen wake mode -------------------------------------------------
+// Click the mic once: JARVIS keeps the mic open, uses simple energy VAD to
+// capture each utterance, sends it to the backend faster-whisper service,
+// and only acts when the wake word is heard (or during a 30s conversation
+// window after a wake). Capture pauses while JARVIS speaks or thinks so it
+// never hears itself.
+const VAD_ON = 0.07;        // level that starts an utterance (sustained 2 polls)
+const VAD_OFF = 0.04;       // below this counts as silence
+const POLL_MS = 100;
+const SILENCE_MS = 1200;    // trailing silence that ends an utterance
+const MAX_UTTER_MS = 15000;
+const MIN_UTTER_MS = 400;
+const CONVO_WINDOW_MS = 30000;
+const HALLUCINATIONS = new Set([
+  'thank you', 'thanks for watching', 'you', 'bye', 'okay', 'ok', 'the',
+  '[blank_audio]', '[silence]', 'subtitles by the amara.org community',
+]);
+
+let micStream: MediaStream | null = null;
+let vadTimer: ReturnType<typeof setInterval> | null = null;
+let recorder: MediaRecorder | null = null;
+let convoUntil = 0;
+let processing = false;
+
+function wakeWord(): string {
+  const cfg = S().config || {};
+  return String(cfg.voice?.wake_word || 'Jarvis').trim() || 'Jarvis';
+}
+function jarvisBusy(): boolean {
+  const st = S().aiState;
+  return processing || st === 'thinking' || st === 'speaking'
+    || ('speechSynthesis' in window && speechSynthesis.speaking);
+}
+
+async function handleTranscript(rawText: string, durationMs: number, peak: number) {
+  const text = rawText.trim().replace(/\s+/g, ' ');
+  if (!text) return;
+  const norm = text.toLowerCase().replace(/[.!?,]+$/g, '').trim();
+  if ((durationMs < 900 || peak < 0.12) && HALLUCINATIONS.has(norm)) {
+    S().addLog('info', `Ignored likely silence artifact: "${text}"`);
+    return;
+  }
+  const word = wakeWord().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const m = text.match(new RegExp(`\\b${word}\\b[\\s,.:;!\\-]*`, 'i'));
+  const inConvo = Date.now() < convoUntil;
+  if (m && m.index !== undefined) {
+    const rest = text.slice(m.index + m[0].length).trim();
+    convoUntil = Date.now() + CONVO_WINDOW_MS;
+    if (rest) {
+      S().addLog('info', `Wake word heard → "${rest}"`);
+      processing = true;
+      try { await sendCommand(rest); } finally { processing = false; convoUntil = Date.now() + CONVO_WINDOW_MS; }
+    } else {
+      const reply = 'Always, Sir. How may I assist you?';
+      S().addMessage('jarvis', reply);
+      S().addLog('info', `Wake word heard — listening for your command`);
+      speak(reply);
+    }
+    return;
+  }
+  if (inConvo) {
+    convoUntil = Date.now() + CONVO_WINDOW_MS;
+    processing = true;
+    try { await sendCommand(text); } finally { processing = false; convoUntil = Date.now() + CONVO_WINDOW_MS; }
+    return;
+  }
+  S().addLog('info', `Heard (no wake word): "${text}"`);
+}
+
+function startUtterance() {
+  if (!micStream || recorder) return;
+  const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4']
+    .find((t) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(t));
+  let rec: MediaRecorder;
+  try {
+    rec = new MediaRecorder(micStream, mime ? { mimeType: mime } : undefined);
+  } catch (e: any) {
+    S().addLog('warn', `MediaRecorder unavailable: ${e?.message || e}`);
+    return;
+  }
+  recorder = rec;
+  const chunks: Blob[] = [];
+  const startedAt = Date.now();
+  let lastLoud = Date.now();
+  let peak = 0;
+  rec.ondataavailable = (ev) => { if (ev.data?.size) chunks.push(ev.data); };
+  rec.onstop = async () => {
+    recorder = null;
+    const durationMs = Date.now() - startedAt;
+    if (!S().listening || durationMs < MIN_UTTER_MS || !chunks.length) return;
+    const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
+    if (blob.size < 1200) return; // too small to contain speech
+    processing = true;
+    S().set({ aiState: 'thinking' });
+    try {
+      const res: any = await api.transcribe(blob);
+      if (res?.success && res.text) await handleTranscript(String(res.text), durationMs, peak);
+      else if (res?.reason) S().addLog('warn', `Transcription: ${res.reason}`);
+    } catch (e: any) {
+      S().addLog('warn', `Transcription failed: ${errMsg(e)}`);
+      S().toast('error', `Voice transcription failed: ${errMsg(e)}`);
+    } finally {
+      processing = false;
+      if (S().listening && S().aiState === 'thinking') S().set({ aiState: 'listening' });
+    }
+  };
+  rec.start(250);
+  const watcher = setInterval(() => {
+    if (recorder !== rec) { clearInterval(watcher); return; }
+    const lvl = micLevel();
+    peak = Math.max(peak, lvl);
+    if (lvl >= VAD_OFF) lastLoud = Date.now();
+    const now = Date.now();
+    if (now - lastLoud >= SILENCE_MS || now - startedAt >= MAX_UTTER_MS || !S().listening) {
+      clearInterval(watcher);
+      try { rec.stop(); } catch { /* already stopped */ }
+    }
+  }, POLL_MS);
+}
+
 export async function toggleListening(force?: boolean) {
   const s = S();
   const next = force !== undefined ? force : !s.listening;
   if (!next) {
-    try { recognition?.stop(); } catch { /* noop */ }
-    recognition = null;
+    if (vadTimer) { clearInterval(vadTimer); vadTimer = null; }
+    try { recorder?.stop(); } catch { /* noop */ }
+    recorder = null;
+    micStream = null;
+    convoUntil = 0;
     stopMicAnalyser();
     s.set({ listening: false, aiState: s.aiState === 'listening' ? 'idle' : s.aiState });
     s.addLog('info', 'Listening stopped');
     return;
   }
+  if (s.listening) return;
   try {
-    await startMicAnalyser();
+    micStream = await startMicAnalyser();
   } catch (e: any) {
     s.toast('error', `Microphone unavailable: ${e?.message || e}`);
     s.set({ aiState: 'error' });
@@ -106,36 +226,66 @@ export async function toggleListening(force?: boolean) {
     return;
   }
   s.set({ listening: true, aiState: 'listening' });
-  const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-  if (SR) {
-    recognition = new SR();
-    recognition.lang = 'en-US'; recognition.interimResults = false; recognition.continuous = false;
-    recognition.onresult = (ev: any) => {
-      const transcript = ev.results?.[0]?.[0]?.transcript?.trim();
-      if (transcript) { toggleListening(false); sendCommand(transcript); }
-    };
-    recognition.onerror = (ev: any) => {
-      S().addLog('warn', `Speech recognition error: ${ev.error || 'unknown'} (mic level metering still active)`);
-    };
-    recognition.onend = () => { if (S().listening && !recognition) return; };
-    try { recognition.start(); s.addLog('info', 'Listening… speak now'); }
-    catch { s.addLog('warn', 'Speech recognition could not start'); }
-  } else {
-    const vs = s.voiceStatus;
-    s.addLog('warn', vs?.available || vs?.running
-      ? 'Listening via backend voice service'
-      : 'Mic open for level metering; speech recognition is not available in this runtime — backend voice service required for transcription');
-    s.toast('warning', 'Mic is live, but transcription needs the backend voice service in this runtime.');
+  const word = wakeWord();
+  s.addLog('info', `Listening for "${word}"…`);
+  s.toast('info', `Listening — say "${word}, …" (click mic again to stop)`);
+  // Warm the speech model in the background; first time downloads ~140MB.
+  const stt = s.voiceStatus?.stt;
+  if (!stt?.ready) {
+    s.toast('info', 'Preparing speech model… first time downloads ~140MB, please wait.');
+    api.voiceWarmup()
+      .then(async () => {
+        S().addLog('info', 'Speech model ready');
+        S().toast('success', `Speech ready — say "${word}, open Chrome"`);
+        try { S().set({ voiceStatus: await api.voiceStatus() }); } catch { /* keep old */ }
+      })
+      .catch((e: any) => {
+        S().addLog('warn', `Speech model warmup failed: ${errMsg(e)}`);
+        S().toast('error', `Speech model failed: ${errMsg(e)}`);
+      });
   }
+  let loudPolls = 0;
+  vadTimer = setInterval(() => {
+    if (!S().listening || recorder || jarvisBusy()) { loudPolls = 0; return; }
+    if (micLevel() >= VAD_ON) {
+      loudPolls += 1;
+      if (loudPolls >= 2) { loudPolls = 0; startUtterance(); }
+    } else {
+      loudPolls = 0;
+    }
+  }, POLL_MS);
+}
+
+/** Backend weather uses temperature/feels_like/wind_speed + daily temp_max/min;
+ *  normalise to the panel's temp_c/feels_like_c/wind_kph/max_c/min_c. */
+export function normalizeWeather(w: any): any {
+  if (!w || typeof w !== 'object') return null;
+  return {
+    ...w,
+    temp_c: w.temp_c ?? w.temperature ?? null,
+    feels_like_c: w.feels_like_c ?? w.feels_like ?? null,
+    wind_kph: w.wind_kph ?? w.wind_speed ?? null,
+    daily: Array.isArray(w.daily)
+      ? w.daily.map((d: any) => ({ ...d, max_c: d.max_c ?? d.temp_max ?? null, min_c: d.min_c ?? d.temp_min ?? null }))
+      : w.daily,
+  };
 }
 
 export async function refreshWeather(q?: string) {
   try {
-    const w = await api.weather(q);
+    const raw: any = await api.weather(q);
+    if (raw?.success === false) {
+      // e.g. offline with no cache — keep previous weather, don't show NaN.
+      S().addLog('warn', `Weather unavailable: ${raw.reason || 'unknown reason'}`);
+      if (q) S().toast('warning', `Weather unavailable for ${q}: ${raw.reason || ''}`);
+      return;
+    }
+    const w = normalizeWeather(raw);
     S().set({ weather: w });
     S().addLog('info', `Weather updated: ${w.location || q || 'current location'} ${w.temp_c ?? ''}°C`);
   } catch (e: any) {
-    S().toast('error', `Weather failed: ${errMsg(e)}`);
+    S().addLog('warn', `Weather failed: ${errMsg(e)}`);
+    if (q) S().toast('error', `Weather failed: ${errMsg(e)}`);
   }
 }
 export async function refreshStatuses() {

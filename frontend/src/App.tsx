@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { Component, Suspense, lazy, useEffect, useRef, useState } from 'react';
 import {
   Settings, Minus, Square, X, Send, Mic, MicOff, Square as StopIcon, LayoutGrid,
   SkipBack, SkipForward, Play, Pause, Volume2, Volume1, VolumeX, WifiOff,
@@ -6,7 +6,7 @@ import {
 const Earth = lazy(() => import('./components/Earth')); // three.js in its own chunk
 import { VitalsPanel, HandPanel, ClockPanel, WeatherPanel, LogPanel, MemoryPanel, ActivityPanel, Panel } from './components/Panels';
 import { SettingsModal, CommandDrawer, ConfirmDialog, SetupWizard } from './components/Modals';
-import { useStore } from './store/store';
+import { useStore, normalizeTelemetry } from './store/store';
 import { api, initBackendInfo, wsUrl, errMsg } from './lib/api';
 import { sendCommand, toggleListening, stopSpeaking, refreshWeather, refreshStatuses } from './lib/actions';
 
@@ -66,6 +66,25 @@ function CommandInput({ compact = false }: { compact?: boolean }) {
   );
 }
 
+export class ErrorBoundary extends Component<{ children: any }, { error: Error | null }> {
+  state = { error: null as Error | null };
+  static getDerivedStateFromError(error: Error) { return { error }; }
+  componentDidCatch(error: Error) { console.error('[jarvis] UI crash:', error); }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="app" style={{ padding: 32, color: '#E4F7FF', fontFamily: 'monospace' }}>
+          <h2 style={{ color: '#00F0FF' }}>J.A.R.V.I.S. interface error</h2>
+          <p>The interface hit an error instead of going blank. Details:</p>
+          <pre style={{ whiteSpace: 'pre-wrap', color: '#FFB547' }}>{String(this.state.error?.stack || this.state.error)}</pre>
+          <button className="btn primary" onClick={() => location.reload()}>Reload interface</button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   const s = useStore();
   const [setupStatus, setSetupStatus] = useState<any>(null);
@@ -88,7 +107,7 @@ export default function App() {
         try {
           const msg = JSON.parse(ev.data);
           const store = useStore.getState();
-          if (msg.type === 'telemetry') store.set({ telemetry: msg.data, connected: true });
+          if (msg.type === 'telemetry') store.set({ telemetry: normalizeTelemetry(msg.data), connected: true });
           else if (msg.type === 'log') store.addLog(msg.data?.level || 'info', msg.data?.message || '', msg.data?.ts);
           else if (msg.type === 'gesture') {
             store.set({ gesture: msg.data });
@@ -139,7 +158,7 @@ export default function App() {
             }
           }
           if (!useStore.getState().wsConnected) {
-            try { useStore.getState().set({ telemetry: await api.telemetry() }); } catch { /* next poll */ }
+            try { useStore.getState().set({ telemetry: normalizeTelemetry(await api.telemetry()) }); } catch { /* next poll */ }
           }
         } catch {
           if (wasConnected) useStore.getState().addLog('warn', 'Backend connection lost — retrying…');
@@ -168,7 +187,7 @@ export default function App() {
       <header className="topbar">
         <div className="brand"><Logo />
           <div><div className="brand-name">J.A.R.V.I.S.</div>
-            <div className="brand-sub">AI DESKTOP ASSISTANT · v2.0.1 · ClickLytics</div></div>
+            <div className="brand-sub">AI DESKTOP ASSISTANT · v2.0.2 · ClickLytics</div></div>
         </div>
         <nav className="tabs">
           {(['overview', 'memory', 'activity'] as const).map((t) => (

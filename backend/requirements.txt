@@ -6,3 +6,8 @@ pydantic==2.10.4
 python-multipart==0.0.20
 cryptography==44.0.0
 websockets==14.1
+faster-whisper==1.1.0
+# faster-whisper 1.1.0 imports requests but does not declare it
+requests==2.32.3
+# faster-whisper 1.1.0 breaks with av>=14 (metadata_errors removed)
+av==12.3.0

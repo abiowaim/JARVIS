@@ -25,7 +25,11 @@ Notes
 
 import os
 
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+from PyInstaller.utils.hooks import (
+    collect_data_files,
+    collect_dynamic_libs,
+    collect_submodules,
+)
 
 SPEC_DIR = os.path.dirname(os.path.abspath(SPEC))  # noqa: F821 (PyInstaller global)
 ENTRY = os.path.join(SPEC_DIR, "main.py")
@@ -81,10 +85,27 @@ for _pkg in ("uvicorn", "fastapi", "starlette", "jarvis"):
     except Exception:
         pass  # core import above still applies; build continues
 
+# Speech-to-text is bundled (faster-whisper in requirements.txt): its native
+# stack (ctranslate2, onnxruntime, PyAV, tokenizers) ships DLLs/.pyd files
+# that PyInstaller's import analysis misses, so collect them explicitly.
+for _pkg in ("faster_whisper", "ctranslate2", "onnxruntime", "av", "tokenizers",
+             "huggingface_hub", "requests"):
+    try:
+        binaries += collect_dynamic_libs(_pkg)
+    except Exception:
+        pass  # guarded: a missing piece degrades STT, never fails packaging
+    try:
+        datas += collect_data_files(_pkg)
+    except Exception:
+        pass
+    try:
+        hiddenimports += collect_submodules(_pkg)
+    except Exception:
+        pass
+
 # Optional packages: bundle their data files (models, .tflite graphs, DLLs)
 # only when present. Guarded so packaging succeeds without them.
-for _pkg in ("mediapipe", "cv2", "faster_whisper", "ctranslate2",
-             "openwakeword", "piper", "onnxruntime", "numpy"):
+for _pkg in ("mediapipe", "cv2", "openwakeword", "piper", "numpy"):
     try:
         datas += collect_data_files(_pkg)
     except Exception:

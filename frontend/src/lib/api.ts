@@ -86,6 +86,16 @@ export const api = {
   setupComplete: (payload: any = {}) =>
     request('/api/setup/complete', { method: 'POST', body: JSON.stringify(payload) }),
   voiceStatus: () => request('/api/voice/status', {}, 8000),
+  // Preload speech model; first call downloads ~140MB, hence long timeout.
+  voiceWarmup: () => request('/api/voice/warmup', { method: 'POST', body: '{}' }, 600000),
+  // Raw audio bytes (webm/opus) -> { success, text }. Long timeout covers
+  // the first-use model download if warmup hasn't finished.
+  transcribe: (blob: Blob) =>
+    request('/api/voice/transcribe', {
+      method: 'POST',
+      body: blob,
+      headers: { 'Content-Type': 'application/octet-stream' },
+    }, 300000),
   visionStatus: () => request('/api/vision/status', {}, 8000),
   // Explicit user click = consent for the model download.
   downloadModel: (model?: string) =>

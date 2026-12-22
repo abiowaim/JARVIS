@@ -125,7 +125,10 @@ export function SettingsModal() {
               <Field label="System prompt"><textarea rows={4} value={g('ai.system_prompt', '')} onChange={(e) => put('ai.system_prompt', e.target.value)} placeholder="You are JARVIS…" /></Field>
             </>}
             {section === 'voice' && <>
-              <p className="status-line">Voice service: <b>{voiceStatus ? JSON.stringify(voiceStatus).slice(0, 140) : 'unknown (backend offline?)'}</b></p>
+              <p className="status-line">Speech-to-text: <b>{voiceStatus?.stt
+                ? `${voiceStatus.stt.engine} (${voiceStatus.stt.model || 'base'}) — ${voiceStatus.stt.detail || (voiceStatus.stt.available ? 'available' : 'unavailable')}`
+                : 'unknown (backend offline?)'}</b></p>
+              <p className="hint">Click the mic once, then say "{g('voice.wake_word', 'Jarvis')}, open Chrome". First use downloads the speech model (~140MB). Replies use the Windows voice.</p>
               <Toggle label="Wake word enabled" value={g('voice.wake_word_enabled', true)} onChange={(v: boolean) => put('voice.wake_word_enabled', v)} />
               <Field label="Wake word"><input value={g('voice.wake_word', 'Jarvis')} onChange={(e) => put('voice.wake_word', e.target.value)} /></Field>
               <Toggle label="Text-to-speech replies" value={g('voice.tts_enabled', true)} onChange={(v: boolean) => put('voice.tts_enabled', v)} />

@@ -169,6 +169,26 @@ function createWindow() {
     },
   });
   mainWindow.once('ready-to-show', () => mainWindow.show());
+  // Renderer diagnostics -> userData/logs/renderer.log (blank-screen debugging)
+  try {
+    const logDir = path.join(app.getPath('userData'), 'logs');
+    fs.mkdirSync(logDir, { recursive: true });
+    const rlog = fs.createWriteStream(path.join(logDir, 'renderer.log'), { flags: 'a' });
+    const stamp = () => new Date().toISOString();
+    rlog.write(`\n=== renderer start ${stamp()} ===\n`);
+    mainWindow.webContents.on('console-message', (_e, level, message, line, sourceId) => {
+      if (level >= 2) rlog.write(`${stamp()} [console:${level}] ${message} (${sourceId}:${line})\n`);
+    });
+    mainWindow.webContents.on('did-fail-load', (_e, code, desc, url) => {
+      rlog.write(`${stamp()} [did-fail-load] ${code} ${desc} ${url}\n`);
+    });
+    mainWindow.webContents.on('render-process-gone', (_e, details) => {
+      rlog.write(`${stamp()} [render-process-gone] ${JSON.stringify(details)}\n`);
+    });
+    mainWindow.webContents.on('preload-error', (_e, preloadPath, error) => {
+      rlog.write(`${stamp()} [preload-error] ${preloadPath}: ${error?.stack || error}\n`);
+    });
+  } catch { /* logging must never block startup */ }
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//.test(url)) shell.openExternal(url);
     return { action: 'deny' };

@@ -41,7 +41,7 @@ class OllamaClient:
         return str(self.config_store.get().get("ai", {}).get("ollama_url", "http://127.0.0.1:11434")).rstrip("/")
 
     def _client(self, timeout: float = 10.0) -> httpx.AsyncClient:
-        return httpx.AsyncClient(base_url=self._base(), timeout=timeout, transport=self.transport)
+        return httpx.AsyncClient(base_url=self._base(), timeout=timeout, transport=self.transport, trust_env=False)  # localhost: never via proxy env
 
     async def status(self) -> dict:
         cfg = self.config_store.get().get("ai", {})
@@ -172,7 +172,7 @@ class WeatherService:
         self.transport = transport
 
     def _client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(timeout=10.0, transport=self.transport)
+        return httpx.AsyncClient(timeout=10.0, transport=self.transport, trust_env=False)  # broken proxy env vars must not kill weather
 
     async def search(self, query: str) -> dict:
         try:

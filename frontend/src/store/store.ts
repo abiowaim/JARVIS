@@ -2,9 +2,29 @@ import { create } from 'zustand';
 
 export type AiState = 'idle' | 'listening' | 'thinking' | 'speaking' | 'error';
 export interface Telemetry {
-  cpu_percent: number; ram_percent: number; ram_used_gb: number; ram_total_gb: number;
+  cpu_percent: number | null; ram_percent: number | null;
+  ram_used_gb: number | null; ram_total_gb: number | null;
   battery_percent: number | null; battery_charging: boolean | null;
-  disk_percent: number; uptime_seconds: number;
+  disk_percent: number | null; uptime_seconds: number | null;
+}
+const num = (v: any): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+/** Backend telemetry is nested ({memory:{...}, disk:{...}, battery:{...}|null});
+ *  the UI wants flat fields. Normalise defensively — a shape mismatch here
+ *  previously crashed the whole renderer (blank window) once backend came online. */
+export function normalizeTelemetry(raw: any): Telemetry | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const mem = raw.memory || {}; const disk = raw.disk || {}; const bat = raw.battery || null;
+  const GB = 1024 ** 3;
+  return {
+    cpu_percent: num(raw.cpu_percent),
+    ram_percent: num(raw.ram_percent ?? mem.percent),
+    ram_used_gb: num(raw.ram_used_gb ?? (mem.used != null ? mem.used / GB : null)),
+    ram_total_gb: num(raw.ram_total_gb ?? (mem.total != null ? mem.total / GB : null)),
+    battery_percent: num(raw.battery_percent ?? bat?.percent),
+    battery_charging: raw.battery_charging ?? bat?.plugged ?? null,
+    disk_percent: num(raw.disk_percent ?? disk.percent),
+    uptime_seconds: num(raw.uptime_seconds),
+  };
 }
 export interface LogEntry { id: number; ts: string; level: string; message: string }
 export interface ChatMsg { id: number; role: 'user' | 'jarvis' | 'system'; text: string; ts: string }
