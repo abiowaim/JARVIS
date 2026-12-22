@@ -72,6 +72,7 @@ _CONSTS = {"pi": math.pi, "e": math.e}
 def safe_eval(expr: str) -> float:
     """Evaluate an arithmetic expression via AST whitelist. Raises ValueError."""
     expr = expr.strip().replace("^", "**").replace(",", "")
+    expr = re.sub(r"\bpercent\b", "%", expr, flags=re.I)
     expr = re.sub(r"(\d+(?:\.\d+)?)\s*%\s*of\s*", r"(\1/100)*", expr, flags=re.I)
     expr = re.sub(r"(\d+(?:\.\d+)?)\s*%", r"(\1/100)", expr)
     if not expr or len(expr) > 200 or re.search(r"[;_'\"]|__", expr):
@@ -200,6 +201,8 @@ class CommandRouter:
         if not raw:
             return self._result(f"I didn't catch that, {sir}.", success=False)
         low = re.sub(r"^(jarvis|hey jarvis|ok jarvis)[,\s]+", "", raw.lower()).strip(" .!?")
+        low = re.sub(r"^(please|can you|could you|would you|kindly)[,\s]+", "", low).strip(" .!?")
+        raw = re.sub(r"^(please|can you|could you|would you|kindly)[,\s]+", "", raw, flags=re.I).strip()
         self.hub.publish("log", {"level": "info", "message": f"Command received: {raw[:200]}"})
 
         # Greetings / presence
@@ -212,7 +215,7 @@ class CommandRouter:
             return self._result(HELP_TEXT, "help")
 
         # Power actions (confirmation-gated)
-        m = re.match(r"(lock|sleep|restart|reboot|shutdown|shut down)( the (pc|computer|system|laptop))?$", low)
+        m = re.match(r"(lock|sleep|restart|reboot|shutdown|shut down)( (the|my) (pc|computer|system|laptop))?$", low)
         if m:
             action = {"reboot": "restart", "shut down": "shutdown"}.get(m.group(1), m.group(1))
             if not confirm:
@@ -261,10 +264,11 @@ class CommandRouter:
 
         # Media / volume
         media_map = {"play": "media_play_pause", "pause": "media_play_pause", "resume": "media_play_pause",
-                     "next": "media_next", "next song": "media_next", "skip": "media_next",
-                     "previous": "media_prev", "prev": "media_prev", "previous song": "media_prev"}
-        if low in media_map or low in ("play music", "pause music", "stop music"):
-            key = "media_stop" if low == "stop music" else media_map.get(low.replace(" music", ""), "media_play_pause")
+                     "next": "media_next", "next song": "media_next", "next track": "media_next", "skip": "media_next",
+                     "previous": "media_prev", "prev": "media_prev", "previous song": "media_prev",
+                     "previous track": "media_prev", "play pause": "media_play_pause"}
+        if low in media_map or low in ("play music", "pause music", "stop music", "pause the music", "play the music", "stop the music"):
+            key = "media_stop" if low.startswith("stop") else media_map.get(low.replace(" the music", "").replace(" music", ""), "media_play_pause")
             res = platform_auto.send_media_key(key, cfg)
             return self._result("Done, " + sir + "." if res["success"] else res["reason"],
                                 "media", success=res["success"], data=res)
@@ -275,9 +279,9 @@ class CommandRouter:
             res = platform_auto.send_media_key(action, cfg)
             return self._result("Done, " + sir + "." if res["success"] else res["reason"],
                                 "volume", success=res["success"], data=res)
-        m = re.match(r"(set )?volume( to)? (\d{1,3})%?$", low)
+        m = re.match(r"(set )?volume( to)? (\d{1,3})(\s*%|\s*percent)?$", low)
         if m:
-            res = platform_auto.set_volume(int(m.group(3)), cfg)
+            res = platform_auto.set_volume(int(m.group(3)), cfg)  # group 3 = number
             return self._result(f"Volume set to {m.group(3)}%, {sir}." if res["success"] else res["reason"],
                                 "volume", success=res["success"], data=res)
 
@@ -286,7 +290,7 @@ class CommandRouter:
             now = datetime.now().astimezone()
             return self._result(f"It is {now.strftime('%I:%M %p').lstrip('0')}, {sir}.", "time",
                                 data={"time": now.isoformat()})
-        if re.search(r"\b(what('s| is) (the )?date|today'?s date|what day)\b", low):
+        if re.search(r"\b(what('s| is) (the )?date|today'?s date|what day|tell me the date)\b", low):
             now = datetime.now().astimezone()
             return self._result(f"Today is {now.strftime('%A, %B %d, %Y')}, {sir}.", "date",
                                 data={"date": now.date().isoformat()})
@@ -336,6 +340,10 @@ class CommandRouter:
         if m:
             item = self.db.create("notes", {"title": "", "content": m.group(2).strip()})
             return self._result(f"Note saved, {sir}.", "note", data={"note": item})
+        m = re.match(r"add (.+?) to (my )?(to-?do|task)s?( list)?$", raw, re.I)
+        if m:
+            item = self.db.create("todos", {"text": m.group(1).strip()})
+            return self._result(f"Added to your to-do list, {sir}.", "todo", data={"todo": item})
         m = re.match(r"add (to )?(my )?(to-?do|task)s?( list)?[:\s]+(.+)", raw, re.I)
         if m:
             item = self.db.create("todos", {"text": m.group(5).strip()})
