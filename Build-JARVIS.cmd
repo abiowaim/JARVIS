@@ -154,7 +154,7 @@ echo.
 echo [7/8] Packaging Electron app + NSIS installer -^> dist\JARVIS-Setup.exe
 rem Unsigned build: stop electron-builder hunting for a signing certificate.
 set "CSC_IDENTITY_AUTO_DISCOVERY=false"
-call npx electron-builder --win nsis || (
+call npx electron-builder --win nsis --publish never || (
   echo [ERROR] electron-builder failed. See the log above.
   echo         Common cause: backend-dist\JARVIS-Backend missing ^(step 4^) or
   echo         antivirus locking files in dist\. Close JARVIS and retry.

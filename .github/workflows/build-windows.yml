@@ -93,7 +93,7 @@ jobs:
       - name: Package Electron app + NSIS installer
         shell: pwsh
         run: |
-          npx electron-builder --win nsis
+          npx electron-builder --win nsis --publish never
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # electron-builder output dir is set in package.json (currently
           # "release/"); normalise the deliverable into dist/ either way.
