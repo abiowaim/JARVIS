@@ -20,10 +20,16 @@ import psutil
 DEFAULT_CONFIG: dict[str, Any] = {
     "user": {"name": "Adnan", "address_form": "Sir"},
     "ai": {
-        "model": "qwen3.5:4b",
+        "model": "qwen2.5:3b-instruct",
         "ollama_url": "http://127.0.0.1:11434",
         "allow_model_download": False,
         "temperature": 0.7,
+        "system_prompt": (
+            "You are J.A.R.V.I.S., a calm, intelligent, professional desktop assistant "
+            "with a dry wit. Address the user as 'Sir'. Answer in 1-3 short spoken-style "
+            "sentences unless asked for detail. Be confident but never pretend certainty, "
+            "and never claim an action succeeded unless a tool result confirms it."
+        ),
     },
     "voice": {
         "enabled": True,

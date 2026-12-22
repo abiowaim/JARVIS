@@ -49,6 +49,8 @@ export function SettingsModal() {
   const [saving, setSaving] = useState(false);
   const [diag, setDiag] = useState<any[] | null>(null);
   const [diagBusy, setDiagBusy] = useState(false);
+  const [aiBusy, setAiBusy] = useState('');
+  const downloads = useStore((s) => s.downloads);
 
   useEffect(() => { if (open) setDraft(config || {}); }, [open, config]);
   if (!open) return null;
@@ -112,12 +114,43 @@ export function SettingsModal() {
             </>}
             {section === 'ai' && <>
               <p className="status-line">Ollama: <b className={(aiStatus?.ollama_running ?? aiStatus?.available) ? 'ok' : 'bad'}>{aiStatus ? ((aiStatus.ollama_running ?? aiStatus.available) ? 'running' : 'not running') : 'unknown (backend offline?)'}</b>
-                {(aiStatus?.current_model || aiStatus?.default_model) && <> · current model <b>{aiStatus.current_model || aiStatus.default_model}</b></>}</p>
-              <Field label="Model" hint={models.length ? undefined : 'No models reported by backend yet'}>
-                {models.length
-                  ? <select value={g('ai.model', aiStatus?.current_model || aiStatus?.default_model || models[0])} onChange={(e) => put('ai.model', e.target.value)}>{models.map((m) => <option key={m} value={m}>{m}</option>)}</select>
-                  : <input value={g('ai.model', 'qwen3.5:4b')} onChange={(e) => put('ai.model', e.target.value)} />}
+                {(aiStatus?.current_model || aiStatus?.default_model) && <> · current model <b>{aiStatus.current_model || aiStatus.default_model}</b></>}
+                {aiStatus?.available && (aiStatus.model_present ? ' · model installed ✓' : ' · model NOT downloaded yet')}</p>
+              {(() => { const dl: any = Object.values(downloads)[0]; return dl ? <>
+                <div className="seg-bar"><div className="seg-fill" style={{ width: `${Math.min(100, dl.percent || 0)}%` }} /></div>
+                <p className="hint">{dl.status || 'Downloading'} {dl.name || ''}: {Math.round(dl.percent || 0)}%</p>
+              </> : null; })()}
+              {!aiStatus?.available && (
+                <button className="btn primary" disabled={aiBusy === 'install'} onClick={async () => {
+                  setAiBusy('install');
+                  try { await api.installOllama(); toast('info', 'Downloading Ollama installer — confirm the installer window when it appears.'); }
+                  catch (e: any) { toast('error', `Ollama install failed to start: ${errMsg(e)}`); }
+                  finally { setAiBusy(''); }
+                }}>{aiBusy === 'install' ? <Loader2 size={14} className="spin" /> : <Download size={14} />} Install Ollama (one click)</button>
+              )}
+              {aiStatus?.available && !aiStatus?.model_present && (
+                <button className="btn primary" disabled={aiBusy === 'pull'} onClick={async () => {
+                  setAiBusy('pull');
+                  try { await api.downloadModel(g('ai.model', aiStatus?.default_model)); toast('info', 'Model download started — watch progress above.'); }
+                  catch (e: any) { toast('error', `Model download failed: ${errMsg(e)}`); }
+                  finally { setAiBusy(''); }
+                }}>{aiBusy === 'pull' ? <Loader2 size={14} className="spin" /> : <Download size={14} />} Download model ({g('ai.model', aiStatus?.default_model)})</button>
+              )}
+              <Field label="Model" hint="qwen2.5:3b-instruct is fastest on typical laptops; qwen3.5:4b is smarter but slower">
+                <select value={g('ai.model', aiStatus?.current_model || aiStatus?.default_model || 'qwen2.5:3b-instruct')} onChange={(e) => put('ai.model', e.target.value)}>
+                  {Array.from(new Set([g('ai.model', aiStatus?.default_model || 'qwen2.5:3b-instruct'),
+                    'qwen2.5:3b-instruct', 'qwen3.5:4b', ...models].filter(Boolean)))
+                    .map((m) => <option key={m} value={m}>{m}{models.includes(m) ? ' (installed)' : ''}</option>)}
+                </select>
               </Field>
+              {aiStatus?.available && !models.includes(g('ai.model', '')) && (
+                <button className="btn" disabled={aiBusy === 'pull2'} onClick={async () => {
+                  setAiBusy('pull2');
+                  try { await api.downloadModel(g('ai.model', 'qwen2.5:3b-instruct')); toast('info', 'Model download started — watch progress above, then Save settings.'); }
+                  catch (e: any) { toast('error', `Model download failed: ${errMsg(e)}`); }
+                  finally { setAiBusy(''); }
+                }}><Download size={14} /> Download selected model</button>
+              )}
               <Field label={`Temperature (${g('ai.temperature', 0.7)})`}>
                 <input type="range" min={0} max={1.5} step={0.05} value={g('ai.temperature', 0.7)} onChange={(e) => put('ai.temperature', Number(e.target.value))} />
               </Field>
@@ -264,7 +297,7 @@ export function SetupWizard({ status, onDone }: { status: any; onDone: () => voi
   const [busy, setBusy] = useState('');
   const hw = status?.hardware || status?.system || {};
   const ollama = status?.ollama || {};
-  const model = status?.default_model || status?.model || status?.recommended_model || ollama?.model || 'qwen3.5:4b';
+  const model = status?.default_model || status?.model || status?.recommended_model || ollama?.model || 'qwen2.5:3b-instruct';
   const dl = Object.values(downloads)[0] as any;
 
   const download = async () => {
@@ -313,6 +346,14 @@ export function SetupWizard({ status, onDone }: { status: any; onDone: () => voi
         </p>
         {dl && <div className="seg-bar"><div className="seg-fill" style={{ width: `${Math.min(100, dl.percent || 0)}%` }} /></div>}
         {dl && <p className="hint">Downloading {dl.name || model}: {Math.round(dl.percent || 0)}%</p>}
+        {!(ollama.running || status?.ollama_running || status?.ollama_present) && (
+          <button className="btn primary" disabled={busy === 'install'} onClick={async () => {
+            setBusy('install');
+            try { await api.installOllama(); toast('info', 'Downloading Ollama installer — confirm the installer window when it appears, then download the model.'); }
+            catch (e: any) { toast('error', `Ollama install failed to start: ${errMsg(e)}`); }
+            finally { setBusy(''); }
+          }}>{busy === 'install' ? <Loader2 size={14} className="spin" /> : <Download size={14} />} Install Ollama (one click)</button>
+        )}
         <button className="btn" disabled={busy === 'download'} onClick={download}>
           {busy === 'download' ? <Loader2 size={14} className="spin" /> : <Download size={14} />} Download model ({model})
         </button>

@@ -32,6 +32,10 @@ TOOL_SCHEMA = [
 ]
 
 
+RECOMMENDED_MODEL = "qwen2.5:3b-instruct"  # fast on typical laptops, good instruction following
+LEGACY_MODEL = "qwen3.5:4b"  # previous default; kept if actually installed
+
+
 class OllamaClient:
     def __init__(self, config_store, transport: httpx.AsyncBaseTransport | None = None):
         self.config_store = config_store
@@ -45,28 +49,42 @@ class OllamaClient:
 
     async def status(self) -> dict:
         cfg = self.config_store.get().get("ai", {})
-        model = cfg.get("model", "qwen3.5:4b")
+        model = cfg.get("model", RECOMMENDED_MODEL)
         try:
             async with self._client(timeout=5.0) as client:
                 resp = await client.get("/api/tags")
                 resp.raise_for_status()
                 data = resp.json()
             models = [m.get("name", "") for m in data.get("models", [])]
-            present = any(m == model or m.split(":")[0] == model.split(":")[0] and m == model for m in models) or model in models
+            # Migrate legacy default to the faster recommended model only when
+            # the legacy model is NOT installed (never break working setups).
+            if model == LEGACY_MODEL and model not in models:
+                model = RECOMMENDED_MODEL
+                self.config_store.update({"ai": {"model": model}})
+            present = model in models
             return {"available": True, "url": self._base(), "models": models,
-                    "default_model": model, "model_present": present}
+                    "default_model": model, "current_model": model,
+                    "recommended_model": RECOMMENDED_MODEL,
+                    "model_present": present, "needs_setup": not present}
         except Exception as exc:  # noqa: BLE001
             return {"available": False, "url": self._base(), "models": [], "default_model": model,
-                    "model_present": False,
-                    "detail": f"Ollama not reachable at {self._base()} ({type(exc).__name__}). "
-                              "Install/start Ollama, then pull the model."}
+                    "current_model": model, "recommended_model": RECOMMENDED_MODEL,
+                    "model_present": False, "needs_setup": True,
+                    "detail": "My AI engine (Ollama) isn't installed or running yet, Sir. "
+                              "Open Settings, AI, and I'll set it up with you."}
 
     async def chat_stream(self, messages: list[dict], model: str | None = None,
                           tools: bool = False) -> AsyncIterator[dict]:
         cfg = self.config_store.get().get("ai", {})
-        payload: dict = {"model": model or cfg.get("model", "qwen3.5:4b"),
+        payload: dict = {"model": model or cfg.get("model", RECOMMENDED_MODEL),
                          "messages": messages, "stream": True,
-                         "options": {"temperature": cfg.get("temperature", 0.7)}}
+                         "keep_alive": "30m",  # stay warm between commands
+                         # qwen3-family are reasoning models: without this they
+                         # spend ages "thinking" before simple replies.
+                         **({"think": False} if "qwen3" in (model or cfg.get("model", "")) else {}),
+                         "options": {"temperature": cfg.get("temperature", 0.7),
+                                     "num_ctx": 4096,
+                                     "num_predict": 220}}  # brief spoken-style replies
         if tools:
             payload["tools"] = TOOL_SCHEMA
         try:
@@ -74,8 +92,15 @@ class OllamaClient:
                 async with client.stream("POST", "/api/chat", json=payload) as resp:
                     if resp.status_code != 200:
                         body = (await resp.aread()).decode("utf-8", "replace")[:500]
-                        yield {"type": "error", "detail": f"Ollama returned {resp.status_code}: {body}"}
+                        if resp.status_code == 404:
+                            yield {"type": "error", "detail":
+                                   "My AI model isn't downloaded yet, Sir. Open Settings, AI, "
+                                   "and click Download model — one time only."}
+                        else:
+                            yield {"type": "error", "detail": f"The AI engine returned an error ({resp.status_code})."}
                         return
+                    in_think = False
+                    think_buf = ""
                     async for line in resp.aiter_lines():
                         if not line.strip():
                             continue
@@ -84,12 +109,21 @@ class OllamaClient:
                         except json.JSONDecodeError:
                             continue
                         msg = chunk.get("message", {})
-                        yield {"type": "token", "content": msg.get("content", ""),
+                        content = msg.get("content", "")
+                        # Defensive: never surface reasoning blocks.
+                        if in_think or "<think>" in content:
+                            think_buf += content
+                            if "</think>" in think_buf:
+                                content = think_buf.split("</think>", 1)[1].lstrip("\n")
+                                in_think, think_buf = False, ""
+                            else:
+                                in_think, content = True, ""
+                        yield {"type": "token", "content": content,
                                "tool_calls": msg.get("tool_calls"), "done": bool(chunk.get("done"))}
         except Exception as exc:  # noqa: BLE001
             yield {"type": "error",
-                   "detail": f"Ollama is offline or unreachable at {self._base()} ({type(exc).__name__}). "
-                             "Start Ollama and make sure the model is downloaded."}
+                   "detail": "My AI engine isn't installed yet, Sir. Open Settings, AI, "
+                             "and I'll set it up — commands like opening apps still work meanwhile."}
 
     async def chat(self, messages: list[dict], model: str | None = None) -> dict:
         text, error = "", None
@@ -101,6 +135,21 @@ class OllamaClient:
         if error and not text:
             return {"success": False, "reply": error, "error": error}
         return {"success": True, "reply": text.strip()}
+
+    async def preload(self) -> None:
+        """Warm the model in the background at startup (keep_alive 30m) so the
+        first question doesn't pay cold-load latency. No-op if Ollama/model
+        absent; never raises."""
+        try:
+            status = await self.status()
+            if not (status["available"] and status["model_present"]):
+                return
+            async with self._client(timeout=300.0) as client:
+                await client.post("/api/generate", json={
+                    "model": status["default_model"], "prompt": "",
+                    "stream": False, "keep_alive": "30m"})
+        except Exception:  # noqa: BLE001 - background warm-up only
+            pass
 
     async def pull_stream(self, model: str) -> AsyncIterator[dict]:
         try:

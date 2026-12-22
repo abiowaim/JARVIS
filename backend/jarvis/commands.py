@@ -350,15 +350,21 @@ class CommandRouter:
 
         # Unknown -> Ollama if available, else graceful message.
         status = await self.ollama.status()
-        if status["available"]:
-            system = (f"You are J.A.R.V.I.S., a helpful desktop assistant. Address the user as '{sir}'. "
-                      "Be concise and capable.")
+        if status["available"] and status.get("model_present"):
+            system = cfg.get("ai", {}).get("system_prompt") or (
+                f"You are J.A.R.V.I.S., a calm, professional desktop assistant. "
+                f"Address the user as '{sir}'. Answer in 1-3 short sentences.")
             result = await self.ollama.chat(
                 [{"role": "system", "content": system}, {"role": "user", "content": raw}])
             if result["success"] and result["reply"]:
                 return self._result(result["reply"], "ai_chat", data={"model": status["default_model"]})
-            return self._result(result.get("error", "The AI model didn't respond."), "ai_chat", success=False)
+            return self._result(result.get("error", "The AI model didn't respond, Sir."), "ai_chat", success=False)
+        if status["available"]:
+            return self._result(
+                f"My AI model isn't downloaded yet, {sir}. Open Settings, AI, and click "
+                "Download model — one time only. App and system commands work meanwhile.",
+                "ai_setup_needed", success=False, data={"ollama": status})
         return self._result(
-            f"I don't have a built-in command for that, {sir}, and the local AI (Ollama) is offline. "
-            "Start Ollama or type 'help' for what I can do directly.",
-            "unknown", success=False, data={"ollama": status})
+            f"My AI engine isn't installed yet, {sir}. Open Settings, AI, and I'll set it up. "
+            "App and system commands work meanwhile — try 'open Chrome' or 'help'.",
+            "ai_setup_needed", success=False, data={"ollama": status})

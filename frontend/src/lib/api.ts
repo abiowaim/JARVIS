@@ -100,6 +100,9 @@ export const api = {
   // Explicit user click = consent for the model download.
   downloadModel: (model?: string) =>
     request('/api/ai/pull', { method: 'POST', body: JSON.stringify({ model, consent: true }) }, 30000),
+  // Explicit user click = consent to download + launch the official installer.
+  installOllama: () =>
+    request('/api/ai/install-ollama', { method: 'POST', body: JSON.stringify({ consent: true }) }, 30000),
   visionStart: () => request('/api/vision/start', { method: 'POST', body: '{}' }, 20000),
   visionStop: () => request('/api/vision/stop', { method: 'POST', body: '{}' }, 10000),
 };
@@ -129,7 +132,7 @@ export async function streamChat(message: string, onToken: (t: string) => void):
         const obj = JSON.parse(payload);
         const tok = obj.token ?? obj.text ?? obj.content ?? '';
         if (tok) { full += tok; onToken(tok); }
-        if (obj.error) throw new ApiError(String(obj.error));
+        if (obj.type === 'error' || obj.error) throw new ApiError(String(obj.detail || obj.error));
       } catch (e) { if (e instanceof ApiError) throw e; /* ignore keep-alive lines */ }
     }
   }

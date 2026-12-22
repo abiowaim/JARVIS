@@ -64,7 +64,7 @@ def test_notes_reminders_todos_crud(client):
 # ---- config persistence ------------------------------------------------------
 def test_config_defaults_and_persistence(client, tmp_path):
     cfg = client.get("/api/config").json()
-    assert cfg["ai"]["model"] == "qwen3.5:4b"
+    assert cfg["ai"]["model"] == "qwen2.5:3b-instruct"
     assert cfg["ai"]["ollama_url"] == "http://127.0.0.1:11434"
     assert cfg["user"]["address_form"] == "Sir"
     assert cfg["voice"]["wake_word"] == "Jarvis"
@@ -72,7 +72,7 @@ def test_config_defaults_and_persistence(client, tmp_path):
     client.put("/api/config", json={"user": {"name": "Adnan"}, "weather": {"units": "imperial"}})
     reloaded = ConfigStore(tmp_path).get()
     assert reloaded["weather"]["units"] == "imperial"
-    assert reloaded["ai"]["model"] == "qwen3.5:4b"  # defaults preserved
+    assert reloaded["ai"]["model"] == "qwen2.5:3b-instruct"  # defaults preserved
 
 
 # ---- command router -----------------------------------------------------------
@@ -130,7 +130,7 @@ def test_command_camera_toggle(client):
 def test_command_unknown_ollama_offline(client):
     r = cmd(client, "explain quantum entanglement in haiku form please")
     assert r["success"] is False
-    assert "Ollama" in r["reply"]
+    assert "Settings" in r["reply"] and "Sir" in r["reply"]
 
 
 def test_command_calculate_and_convert(client):
@@ -251,10 +251,10 @@ def test_weather_offline_fallback(client):
 # ---- Ollama offline --------------------------------------------------------------
 def test_ollama_offline_status_and_chat(client):
     status = client.get("/api/ai/status").json()
-    assert status["available"] is False and status["default_model"] == "qwen3.5:4b"
+    assert status["available"] is False and status["default_model"] == "qwen2.5:3b-instruct"
     assert "Ollama" in status["detail"]
     body = client.post("/api/ai/chat", json={"message": "hello"}).text
-    assert "error" in body and "offline" in body.lower()
+    assert "error" in body and "installed yet" in body
     pull = client.post("/api/ai/pull", json={"consent": False})
     assert pull.status_code == 403  # consent-gated
     pull2 = client.post("/api/ai/pull", json={"consent": True})

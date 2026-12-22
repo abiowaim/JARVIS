@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import secrets
+import subprocess
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -17,7 +19,7 @@ from pydantic import BaseModel, Field
 from . import platform_auto
 from .commands import CommandRouter
 from .diagnostics import run_diagnostics
-from .services import TOOL_SCHEMA, OllamaClient, WeatherService
+from .services import RECOMMENDED_MODEL, TOOL_SCHEMA, OllamaClient, WeatherService
 from .state import ConfigStore, Database, EventHub, default_data_dir, setup_logging, telemetry
 from .vision import VisionService, classify_gesture, vision_status
 from .voice import VoiceService
@@ -107,6 +109,7 @@ def create_app(data_dir: str | Path | None = None, token: str | None = None,
     async def lifespan(_app: FastAPI):
         task = asyncio.create_task(reminder_checker())
         voice.preload_background()  # daemon thread; never blocks startup/health
+        asyncio.create_task(ollama.preload())  # warm AI model if present
         logger.info("JARVIS backend started (data dir: %s)", data_path)
         hub.publish("log", {"level": "info", "message": "JARVIS backend online."})
         try:
@@ -239,6 +242,10 @@ def create_app(data_dir: str | Path | None = None, token: str | None = None,
     @app.post("/api/ai/chat")
     async def ai_chat(payload: ChatIn):
         messages = payload.messages or ([{"role": "user", "content": payload.message}] if payload.message else [])
+        if messages and not any(m.get("role") == "system" for m in messages):
+            prompt = config_store.get().get("ai", {}).get("system_prompt")
+            if prompt:
+                messages = [{"role": "system", "content": prompt}, *messages]
         if not messages:
             return JSONResponse({"detail": "messages or message required"}, status_code=422)
 
@@ -254,7 +261,7 @@ def create_app(data_dir: str | Path | None = None, token: str | None = None,
     @app.post("/api/ai/pull")
     async def ai_pull(payload: PullIn):
         cfg = config_store.get()
-        model = payload.model or cfg.get("ai", {}).get("model", "qwen3.5:4b")
+        model = payload.model or cfg.get("ai", {}).get("model", RECOMMENDED_MODEL)
         if not (payload.consent or cfg.get("ai", {}).get("allow_model_download")):
             return JSONResponse(
                 {"success": False, "reason": "Model download requires consent: pass consent=true or enable ai.allow_model_download."},
@@ -273,6 +280,67 @@ def create_app(data_dir: str | Path | None = None, token: str | None = None,
 
         asyncio.create_task(run_pull())
         return {"success": True, "model": model, "started": True}
+
+    @app.post("/api/ai/install-ollama")
+    async def ai_install_ollama(payload: PullIn):
+        """One-click Ollama setup (explicit user click = consent): download the
+        official Windows installer with progress events, launch it for the
+        user to confirm, then poll until the local API responds. Never
+        silent-installs."""
+        if not payload.consent:
+            return JSONResponse(
+                {"success": False, "reason": "Installing Ollama requires consent: pass consent=true."},
+                status_code=403)
+        status = await ollama.status()
+        if status["available"]:
+            return {"success": True, "already_running": True}
+
+        async def run_install():
+            import httpx as _httpx
+            dest_dir = data_path / "downloads"
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            dest = dest_dir / "OllamaSetup.exe"
+            url = "https://ollama.com/download/OllamaSetup.exe"
+            try:
+                hub.publish("download_progress", {"model": "Ollama", "status": "downloading installer", "percent": 0})
+                async with _httpx.AsyncClient(timeout=1800.0, follow_redirects=True) as client:
+                    async with client.stream("GET", url) as resp:
+                        resp.raise_for_status()
+                        total = int(resp.headers.get("content-length") or 0)
+                        done = 0
+                        with open(dest, "wb") as fh:
+                            async for chunk in resp.aiter_bytes(262144):
+                                fh.write(chunk)
+                                done += len(chunk)
+                                if total:
+                                    hub.publish("download_progress", {
+                                        "model": "Ollama", "status": "downloading installer",
+                                        "percent": round(100 * done / total, 1),
+                                        "completed": done, "total": total})
+                hub.publish("log", {"level": "info",
+                                    "message": "Ollama installer downloaded — please confirm the installer window."})
+                if os.name == "nt":
+                    os.startfile(str(dest))  # noqa: S606 - official installer, user-clicked
+                else:
+                    subprocess.Popen([str(dest)])  # noqa: S603
+                # Poll until the local API responds (user completes installer).
+                for _ in range(120):  # up to ~10 minutes
+                    await asyncio.sleep(5)
+                    st = await ollama.status()
+                    if st["available"]:
+                        hub.publish("download_progress", {"model": "Ollama", "status": "complete", "percent": 100})
+                        hub.publish("log", {"level": "info",
+                                            "message": "Ollama is running. Now download the AI model in Settings, AI."})
+                        return
+                hub.publish("log", {"level": "warn",
+                                    "message": "Ollama installer launched but API not detected yet — finish the installer, then reopen Settings, AI."})
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("Ollama install failed")
+                hub.publish("log", {"level": "error",
+                                    "message": f"Ollama download failed: {exc}. You can install manually from ollama.com."})
+
+        asyncio.create_task(run_install())
+        return {"success": True, "started": True}
 
     # ---- weather ------------------------------------------------------------
     @app.get("/api/weather")
