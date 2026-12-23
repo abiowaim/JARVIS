@@ -9,7 +9,7 @@ import { VitalsPanel, ClockPanel, WeatherPanel, LogPanel, MemoryPanel, ActivityP
 import { SettingsModal, CommandDrawer, ConfirmDialog, SetupWizard } from './components/Modals';
 import { useStore, normalizeTelemetry } from './store/store';
 import { api, initBackendInfo, wsUrl, errMsg } from './lib/api';
-import { sendCommand, toggleListening, stopSpeaking, refreshWeather, refreshStatuses, preloadVoices, speak, lectureControl, setThemeMode } from './lib/actions';
+import { sendCommand, toggleListening, stopSpeaking, refreshWeather, refreshStatuses, preloadVoices, speak, lectureControl, setThemeMode, shouldAutoListen, maybeReadyGreeting } from './lib/actions';
 import Core from './components/Core';
 
 function Logo() {
@@ -427,7 +427,16 @@ export default function App() {
             wasConnected = true;
             useStore.getState().set({ connected: true });
             useStore.getState().addLog('info', `Backend connected on 127.0.0.1:${info.port}`);
-            refreshStatuses();
+            refreshStatuses().then(() => {
+              // Always-available: resume wake-word listening on launch /
+              // backend recovery, and optional spoken ready greeting.
+              const cfg = useStore.getState().config;
+              if (shouldAutoListen(cfg) && !useStore.getState().listening) {
+                useStore.getState().addLog('info', 'Auto-listen: resuming wake-word listening');
+                toggleListening(true);
+              }
+              maybeReadyGreeting(cfg);
+            });
             refreshWeather();
             if (!bootedRef.current) {
               bootedRef.current = true;
@@ -453,6 +462,27 @@ export default function App() {
     };
     boot();
     window.jarvisElectron?.onPushToTalk(() => toggleListening());
+    window.jarvisElectron?.onSystemResumed?.(async () => {
+      const store = useStore.getState();
+      store.addLog('info', '☀ System resumed — checking backend and listening');
+      refreshStatuses();
+      refreshWeather();
+      // Mic streams often die across sleep: restart capture cleanly.
+      if (store.listening) {
+        await toggleListening(false);
+        setTimeout(() => toggleListening(true), 700);
+      } else if (shouldAutoListen(store.config)) {
+        setTimeout(() => toggleListening(true), 700);
+      }
+    });
+    window.jarvisElectron?.onBackendRestarting?.((info: any) => {
+      useStore.getState().addLog('warn',
+        `Backend crashed — auto-restart #${info?.attempt || '?'} in ${Math.round((info?.delayMs || 0) / 1000)}s`);
+      useStore.getState().toast('warning', 'JARVIS backend restarting automatically…');
+    });
+    window.jarvisElectron?.onBackendReady?.(() => {
+      useStore.getState().addLog('info', 'Backend ready');
+    });
     window.jarvisElectron?.onEmergencyStop?.(() => {
       stopSpeaking();
       useStore.getState().toast('warning', 'Emergency stop — desktop control halted');

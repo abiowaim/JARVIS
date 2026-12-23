@@ -101,6 +101,19 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "contacts": [],  # [{name, email, phone}]
     "screen": {"watch_enabled": False, "watch_interval_seconds": 30},
     "lecture": {"level": "beginner", "language": "english", "course": ""},
+    # Always-available (v2.0.9): new installs start with Windows, hide to
+    # tray instead of quitting, and resume wake-word listening on launch /
+    # wake-from-sleep (mic permission still required). Existing installs
+    # keep their explicit choices — see ConfigStore.load migration.
+    "general": {
+        "autostart": True,
+        "minimize_to_tray": True,
+        "close_to_tray": True,
+        "auto_listen": True,
+        "ready_greeting": False,
+        "always_on_top": False,
+        "fullscreen": False,
+    },
     "setup_complete": False,
 }
 
@@ -140,6 +153,15 @@ class ConfigStore:
                 raw = json.loads(self.path.read_text(encoding="utf-8"))
                 if isinstance(raw, dict):
                     self.data = deep_merge(DEFAULT_CONFIG, raw)
+                    # Always-available migration: an EXISTING config with no
+                    # explicit autostart choice keeps the old behaviour
+                    # (off) — never silently enable Start-with-Windows for
+                    # someone who didn't ask. New installs get the default
+                    # ON. Other general defaults (tray/auto-listen) match
+                    # previous behaviour or are permission-gated.
+                    raw_general = raw.get("general") if isinstance(raw.get("general"), dict) else {}
+                    if "autostart" not in raw_general:
+                        self.data.setdefault("general", {})["autostart"] = False
                     # v2.0.3 migration: English-only base.en is faster and more
                     # accurate for English commands than multilingual base.
                     # Existing installs saved "base" explicitly, so map it.

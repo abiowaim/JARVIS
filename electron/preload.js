@@ -12,6 +12,19 @@ contextBridge.exposeInMainWorld('jarvisElectron', {
   setFullscreen: (v) => ipcRenderer.send('settings:set-fullscreen', !!v),
   setAutostart: (v) => ipcRenderer.send('settings:set-autostart', !!v),
   setMinimizeToTray: (v) => ipcRenderer.send('settings:set-minimize-to-tray', !!v),
+  setCloseToTray: (v) => ipcRenderer.send('settings:set-close-to-tray', !!v),
+  onSystemResumed: (cb) => {
+    ipcRenderer.removeAllListeners('jarvis:system-resumed');
+    ipcRenderer.on('jarvis:system-resumed', () => cb());
+  },
+  onBackendRestarting: (cb) => {
+    ipcRenderer.removeAllListeners('jarvis:backend-restarting');
+    ipcRenderer.on('jarvis:backend-restarting', (_e, info) => cb(info));
+  },
+  onBackendReady: (cb) => {
+    ipcRenderer.removeAllListeners('jarvis:backend-ready');
+    ipcRenderer.on('jarvis:backend-ready', () => cb());
+  },
   onEmergencyStop: (cb) => {
     ipcRenderer.removeAllListeners('jarvis:emergency-stop');
     ipcRenderer.on('jarvis:emergency-stop', () => cb());

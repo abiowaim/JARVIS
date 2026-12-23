@@ -77,7 +77,9 @@ export function SettingsModal() {
       // Apply window-level settings through Electron IPC when available.
       window.jarvisElectron?.setAlwaysOnTop(!!g('general.always_on_top', false));
       window.jarvisElectron?.setFullscreen(!!g('general.fullscreen', false));
-      window.jarvisElectron?.setAutostart(!!g('general.autostart', false));
+      window.jarvisElectron?.setAutostart(!!g('general.autostart', true));
+      window.jarvisElectron?.setMinimizeToTray?.(g('general.minimize_to_tray', true) !== false);
+      window.jarvisElectron?.setCloseToTray?.(g('general.close_to_tray', true) !== false);
       toast('success', 'Settings saved');
       set({ settingsOpen: false });
     } catch (e: any) {
@@ -119,10 +121,14 @@ export function SettingsModal() {
               <Field label="Assistant name"><input value={g('general.assistant_name', 'JARVIS')} onChange={(e) => put('general.assistant_name', e.target.value)} /></Field>
               <Field label="Your name"><input value={g('user.name', '')} onChange={(e) => put('user.name', e.target.value)} placeholder="e.g. Adnan" /></Field>
               <Field label="Language"><input value={g('general.language', 'en')} onChange={(e) => put('general.language', e.target.value)} /></Field>
-              <Toggle label="Start with Windows" value={g('general.autostart', false)} onChange={(v: boolean) => put('general.autostart', v)} />
+              <Toggle label="Start with Windows (always available)" value={g('general.autostart', true)} onChange={(v: boolean) => put('general.autostart', v)} />
               <Toggle label="Always on top" value={g('general.always_on_top', false)} onChange={(v: boolean) => put('general.always_on_top', v)} />
               <Toggle label="Fullscreen" value={g('general.fullscreen', false)} onChange={(v: boolean) => put('general.fullscreen', v)} />
               <Toggle label="Minimize to tray" value={g('general.minimize_to_tray', true)} onChange={(v: boolean) => put('general.minimize_to_tray', v)} />
+              <Toggle label="Close button hides to tray (keeps listening)" value={g('general.close_to_tray', true)} onChange={(v: boolean) => put('general.close_to_tray', v)} />
+              <Toggle label="Auto-listen for wake word on start & wake from sleep" value={g('general.auto_listen', true)} onChange={(v: boolean) => put('general.auto_listen', v)} />
+              <Toggle label="Say “Jarvis is ready” on launch" value={g('general.ready_greeting', false)} onChange={(v: boolean) => put('general.ready_greeting', v)} />
+              <p className="hint">Auto-listen needs microphone permission (Privacy → Full control or microphone). Quit fully from the tray icon menu.</p>
               <h3>🎓 Lecture Mode (teacher)</h3>
               <p className="hint">Say "Jarvis, explain digital marketing to my students" — JARVIS teaches with a fullscreen board, objectives, examples, summary and quiz. Voice: next point / pause lecture / end lecture.</p>
               <Field label="Lecture level">

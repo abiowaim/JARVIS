@@ -9,7 +9,12 @@ declare global {
       minimize: () => void; maximize: () => void; close: () => void;
       setAlwaysOnTop: (v: boolean) => void; setFullscreen: (v: boolean) => void;
       setAutostart: (v: boolean) => void;
+      setMinimizeToTray?: (v: boolean) => void;
+      setCloseToTray?: (v: boolean) => void;
       onPushToTalk: (cb: () => void) => void;
+      onSystemResumed?: (cb: () => void) => void;
+      onBackendRestarting?: (cb: (info: any) => void) => void;
+      onBackendReady?: (cb: () => void) => void;
       onEmergencyStop?: (cb: () => void) => void;
       isElectron: boolean;
     };

@@ -302,3 +302,20 @@ special state while a task (chess, meeting, research) is executing.
 - Hand Tracking moved to the **Activity** tab. Everything else — lecture
   board, settings, memory, desktop control, email/WhatsApp drafts, SEO —
   works exactly as before, in both colour modes.
+
+### Always available (v2.0.9)
+
+JARVIS is designed to stay ready like part of your system:
+
+- **Start with Windows** is ON for new installs (Settings → General to
+  change it; your existing choice is always respected on upgrade).
+- **Minimize/close hides to the tray** — JARVIS keeps listening. Quit
+  fully from the tray icon menu (right-click → Quit JARVIS).
+- **Wake-word listening resumes automatically** after restart and after
+  the PC wakes from sleep (microphone permission / Full control needed).
+- If the backend ever crashes, JARVIS **restarts it automatically** with
+  a short delay — no need to relaunch the app.
+- Launching JARVIS again just brings the existing window to front.
+- Optional: Settings → General → **Say "Jarvis is ready" on launch**
+  (off by default).
+- All settings are preserved across shutdown and upgrades.

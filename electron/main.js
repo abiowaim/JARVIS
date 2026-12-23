@@ -1,7 +1,7 @@
 // J.A.R.V.I.S. v2.0.0 — Electron main process (ClickLytics)
 // Spawns the Python backend on a free localhost port with a random token,
 // health-checks it, and hands {port, token} to the renderer via preload IPC.
-const { app, BrowserWindow, Tray, Menu, ipcMain, globalShortcut, nativeImage, shell } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, globalShortcut, nativeImage, shell, powerMonitor, session } = require('electron');
 const { spawn } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -16,17 +16,47 @@ let backend = null;
 let backendInfo = { port: 8765, token: '' };
 let quitting = false;
 let minimizeToTray = true;
+let closeToTray = true;
+let backendRestarts = 0;
+let backendRestartTimer = null;
+let backendWatchdog = null;
+let backendHealthySince = 0;
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
-    }
+    // Single instance: a second launch just brings JARVIS to front.
+    if (!mainWindow) { createWindow(); return; }
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
   });
+}
+
+// Always-available defaults: NEW installs (no config file yet) start with
+// Windows + tray behaviour ON. Existing installs keep explicit choices;
+// a missing autostart key in an old config means it was off — respect that.
+function readGeneralSettings() {
+  const defaults = { autostart: true, minimize_to_tray: true, close_to_tray: true };
+  try {
+    const cfgPath = path.join(app.getPath('userData'), 'data', 'config.json');
+    if (!fs.existsSync(cfgPath)) return defaults;
+    const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+    const g = (raw && typeof raw.general === 'object' && raw.general) || {};
+    return {
+      autostart: 'autostart' in g ? !!g.autostart : false,
+      minimize_to_tray: 'minimize_to_tray' in g ? !!g.minimize_to_tray : true,
+      close_to_tray: 'close_to_tray' in g ? !!g.close_to_tray : true,
+    };
+  } catch { return defaults; }
+}
+function applyGeneralSettings() {
+  const g = readGeneralSettings();
+  minimizeToTray = g.minimize_to_tray;
+  closeToTray = g.close_to_tray;
+  try { app.setLoginItemSettings({ openAtLogin: g.autostart }); } catch { /* unsupported platform */ }
+  return g;
 }
 
 function freePort() {
@@ -61,9 +91,11 @@ async function waitForBackend(port, token, timeoutMs = 30000) {
   return false;
 }
 
-async function startBackend() {
-  const port = await freePort();
-  const token = crypto.randomBytes(24).toString('hex');
+async function startBackend(reuse = false) {
+  // On crash-restart reuse the same port/token so the renderer (which
+  // already holds them) reconnects by itself — no UI reload needed.
+  const port = reuse && backendInfo.port ? backendInfo.port : await freePort();
+  const token = reuse && backendInfo.token ? backendInfo.token : crypto.randomBytes(24).toString('hex');
   backendInfo = { port, token };
   const dataDir = path.join(app.getPath('userData'), 'data');
   fs.mkdirSync(dataDir, { recursive: true });
@@ -116,6 +148,8 @@ async function startBackend() {
     backend.on('exit', (code) => {
       console.log(`[jarvis] backend exited (code ${code})`);
       backend = null;
+      backendHealthySince = 0;
+      if (!quitting) scheduleBackendRestart();
     });
     backend.on('error', (err) => console.error('[jarvis] failed to spawn backend:', err.message));
   } catch (err) {
@@ -125,7 +159,49 @@ async function startBackend() {
   console.log(ok
     ? `[jarvis] backend healthy on 127.0.0.1:${port}`
     : '[jarvis] backend did not become healthy within 30s — UI will keep retrying');
+  if (ok) {
+    backendHealthySince = Date.now();
+    mainWindow?.webContents.send('jarvis:backend-ready');
+  }
   return backendInfo;
+}
+
+// Backend crash recovery with backoff: 1s, 2s, 5s, 10s, then 30s cap.
+// Counter resets after 2 minutes of healthy running.
+function scheduleBackendRestart() {
+  if (quitting || backendRestartTimer) return;
+  const delays = [1000, 2000, 5000, 10000, 30000];
+  const delay = delays[Math.min(backendRestarts, delays.length - 1)];
+  backendRestarts += 1;
+  console.log(`[jarvis] backend restart #${backendRestarts} in ${delay}ms`);
+  mainWindow?.webContents.send('jarvis:backend-restarting', { attempt: backendRestarts, delayMs: delay });
+  backendRestartTimer = setTimeout(async () => {
+    backendRestartTimer = null;
+    if (quitting || backend) return;
+    await startBackend(true);
+  }, delay);
+  backendRestartTimer.unref?.();
+}
+
+// Watchdog: if the backend process is alive but stops answering /health
+// (hung), restart it. Two consecutive failures (~30s) before acting.
+function startBackendWatchdog() {
+  if (backendWatchdog) return;
+  let failures = 0;
+  backendWatchdog = setInterval(async () => {
+    if (quitting || !backend) return;
+    if (backendHealthySince && Date.now() - backendHealthySince > 120000) backendRestarts = 0;
+    const ok = await healthCheck(backendInfo.port, backendInfo.token);
+    if (ok) { failures = 0; return; }
+    failures += 1;
+    if (failures >= 2) {
+      failures = 0;
+      console.warn('[jarvis] backend unresponsive — restarting');
+      stopBackend(); // exit handler schedules the restart
+      if (!backend) scheduleBackendRestart();
+    }
+  }, 15000);
+  backendWatchdog.unref?.();
 }
 
 function stopBackend() {
@@ -193,9 +269,10 @@ function createWindow() {
     if (/^https?:\/\//.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
-  // Minimize-to-tray: closing the window hides it; quit via tray menu.
+  // Close-to-tray (default): closing hides to tray, JARVIS keeps
+  // listening; real quit is via the tray menu.
   mainWindow.on('close', (e) => {
-    if (!quitting && minimizeToTray) {
+    if (!quitting && closeToTray) {
       e.preventDefault();
       mainWindow.hide();
     }
@@ -269,11 +346,33 @@ function registerIpc() {
   ipcMain.on('settings:set-fullscreen', (_e, v) => mainWindow?.setFullScreen(!!v));
   ipcMain.on('settings:set-autostart', (_e, v) => app.setLoginItemSettings({ openAtLogin: !!v }));
   ipcMain.on('settings:set-minimize-to-tray', (_e, v) => { minimizeToTray = !!v; });
+  ipcMain.on('settings:set-close-to-tray', (_e, v) => { closeToTray = !!v; });
 }
 
 app.whenReady().then(async () => {
   registerIpc();
+  applyGeneralSettings(); // autostart + tray defaults / saved choices
+  // Microphone/camera for our own window only (renderer requests mic only
+  // when listening is on / auto-listen is enabled with permission granted
+  // in JARVIS settings).
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => {
+    cb(permission === 'media' || permission === 'audioCapture' || permission === 'videoCapture');
+  });
   await startBackend();
+  startBackendWatchdog();
+  // Wake from sleep / unlock: backend health check (restart if dead) and
+  // tell the renderer to resume wake-word listening.
+  const onResume = async () => {
+    console.log('[jarvis] system resumed — checking backend + listening');
+    if (!backend) scheduleBackendRestart();
+    else if (!(await healthCheck(backendInfo.port, backendInfo.token))) {
+      stopBackend();
+      scheduleBackendRestart();
+    }
+    mainWindow?.webContents.send('jarvis:system-resumed');
+  };
+  powerMonitor.on('resume', onResume);
+  powerMonitor.on('unlock-screen', onResume);
   createWindow();
   createTray();
   const ok = globalShortcut.register('Control+Shift+J', () => {
@@ -297,6 +396,8 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   quitting = true;
+  if (backendRestartTimer) clearTimeout(backendRestartTimer);
+  if (backendWatchdog) clearInterval(backendWatchdog);
   globalShortcut.unregisterAll();
   stopBackend();
 });

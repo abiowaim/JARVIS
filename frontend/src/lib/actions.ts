@@ -97,6 +97,33 @@ export function setThemeMode(mode: 'jarvis' | 'crimson', announce = false) {
     speak(reply);
   }
 }
+/** Apply always-available window settings from config via Electron IPC. */
+export function applyGeneralFromConfig(cfg: any) {
+  const g = cfg?.general || {};
+  const el = (window as any).jarvisElectron;
+  if (!el) return;
+  if ('autostart' in g) el.setAutostart?.(!!g.autostart);
+  el.setMinimizeToTray?.(g.minimize_to_tray !== false);
+  el.setCloseToTray?.(g.close_to_tray !== false);
+  if ('always_on_top' in g) el.setAlwaysOnTop?.(!!g.always_on_top);
+  if ('fullscreen' in g) el.setFullscreen?.(!!g.fullscreen);
+}
+/** Wake-word listening should be on if auto-listen is enabled AND the
+ *  user has granted microphone permission (or Full control). */
+export function shouldAutoListen(cfg: any): boolean {
+  const g = cfg?.general || {};
+  const privacy = cfg?.privacy || {};
+  const voice = cfg?.voice || {};
+  return g.auto_listen !== false
+    && voice.wake_word_enabled !== false
+    && !!(privacy.microphone_permission || privacy.full_control);
+}
+let greeted = false;
+export function maybeReadyGreeting(cfg: any) {
+  if (greeted || !cfg?.general?.ready_greeting) return;
+  greeted = true;
+  speak('Jarvis is ready, Sir.');
+}
 export function applyThemeFromConfig(cfg: any) {
   const mode = cfg?.appearance?.theme_mode === 'crimson' ? 'crimson' : 'jarvis';
   S().set({ theme: mode, showEarth: !!cfg?.appearance?.show_earth });
@@ -425,7 +452,7 @@ export async function refreshStatuses() {
     ['config', api.getConfig(), 'config'],
   ];
   for (const [name, p, key] of jobs) {
-    try { const v = await p; S().set({ [key]: v } as any); if (key === 'config') applyThemeFromConfig(v); }
+    try { const v = await p; S().set({ [key]: v } as any); if (key === 'config') { applyThemeFromConfig(v); applyGeneralFromConfig(v); } }
     catch (e: any) { S().addLog('warn', `${name} status unavailable: ${errMsg(e)}`); }
   }
 }
