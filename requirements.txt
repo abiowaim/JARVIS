@@ -26,3 +26,4 @@ diffusers==0.32.2
 transformers==4.47.1
 accelerate==1.2.1
 safetensors==0.4.5
+numpy==1.26.4

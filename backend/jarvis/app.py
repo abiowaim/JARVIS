@@ -35,6 +35,7 @@ VERSION = "2.1.0"
 class CommandRequest(BaseModel):
     text: str
     confirm: bool = False
+    speaker_matched: bool | None = None
 
 
 class MemoryIn(BaseModel):
@@ -106,8 +107,11 @@ def create_app(data_dir: str | Path | None = None, token: str | None = None,
         agent.desktop = desktop  # chess/meeting on HIS screen with HIS mouse
     except Exception:  # noqa: BLE001 - desktop control degrades gracefully
         logger.exception("desktop controller unavailable")
+    from .security import SecurityService
+    security = SecurityService(config_store, hub, logger)
     router = CommandRouter(db, config_store, hub, ollama, weather, logger,
-                           agent=agent, screen=screen, desktop=desktop)
+                           agent=agent, screen=screen, desktop=desktop,
+                           security=security)
     auth_token = token or secrets.token_urlsafe(24)
 
     async def reminder_checker():
@@ -154,6 +158,7 @@ def create_app(data_dir: str | Path | None = None, token: str | None = None,
     app.state.router = router
     app.state.agent = agent
     app.state.screen = screen
+    app.state.security = security
     app.state.voice = voice
     app.state.logger = logger
 
@@ -306,7 +311,8 @@ def create_app(data_dir: str | Path | None = None, token: str | None = None,
     # ---- command ------------------------------------------------------------
     @app.post("/api/command")
     async def command(payload: CommandRequest):
-        result = await router.handle(payload.text, confirm=payload.confirm)
+        result = await router.handle(payload.text, confirm=payload.confirm,
+                                     speaker_matched=payload.speaker_matched)
         hub.publish("command", {"text": payload.text[:200], "action": result.get("action"),
                                 "success": result.get("success")})
         return result
@@ -486,6 +492,41 @@ def create_app(data_dir: str | Path | None = None, token: str | None = None,
         result = await voice.download_piper_voice(progress=progress,
                                                   voice_name=voice_name)
         return result if result["success"] else JSONResponse(result, status_code=503)
+
+    # ---- security: PIN lock + voice authorization (all local) ----------
+    @app.get("/api/security/status")
+    async def security_status():
+        return security.status()
+
+    @app.post("/api/security/set-pin")
+    async def security_set_pin(payload: dict):
+        return security.set_pin(str(payload.get("pin") or ""))
+
+    @app.post("/api/security/remove-pin")
+    async def security_remove_pin(payload: dict):
+        return security.remove_pin(str(payload.get("pin") or ""))
+
+    @app.post("/api/security/unlock")
+    async def security_unlock(payload: dict):
+        return security.unlock(str(payload.get("pin") or ""))
+
+    @app.post("/api/security/lock")
+    async def security_lock():
+        return security.lock()
+
+    @app.post("/api/security/enroll/{name}")
+    async def security_enroll(name: str, request: Request):
+        data = await request.body()
+        return await asyncio.to_thread(security.enroll, name, data)
+
+    @app.post("/api/security/verify-voice")
+    async def security_verify_voice(request: Request):
+        data = await request.body()
+        return await asyncio.to_thread(security.verify_voice, data)
+
+    @app.post("/api/security/remove-speaker")
+    async def security_remove_speaker(payload: dict):
+        return security.remove_speaker(str(payload.get("name") or ""))
 
     # ---- optional cloud key (Advanced, default OFF; free local is
     # the product) + free local image model ------------------------------

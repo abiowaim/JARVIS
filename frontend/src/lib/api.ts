@@ -78,8 +78,21 @@ async function request<T = any>(path: string, init: RequestInit = {}, timeoutMs 
 export const api = {
   health: () => request('/health', {}, 4000),
   telemetry: () => request('/api/telemetry', {}, 6000),
-  command: (text: string, confirm = false) =>
-    request('/api/command', { method: 'POST', body: JSON.stringify({ text, confirm }) }, 120000),
+  command: (text: string, confirm = false, speakerMatched?: boolean | null) =>
+    request('/api/command', { method: 'POST', body: JSON.stringify({ text, confirm, speaker_matched: speakerMatched ?? null }) }, 120000),
+  securityStatus: () => request('/api/security/status'),
+  setPin: (pin: string) => request('/api/security/set-pin', { method: 'POST', body: JSON.stringify({ pin }) }),
+  removePin: (pin: string) => request('/api/security/remove-pin', { method: 'POST', body: JSON.stringify({ pin }) }),
+  unlock: (pin: string) => request('/api/security/unlock', { method: 'POST', body: JSON.stringify({ pin }) }),
+  lockJarvis: () => request('/api/security/lock', { method: 'POST', body: '{}' }),
+  enrollVoice: (name: string, blob: Blob) =>
+    request(`/api/security/enroll/${encodeURIComponent(name)}`, {
+      method: 'POST', body: blob,
+      headers: { 'Content-Type': 'application/octet-stream' } }, 60000),
+  verifyVoice: (blob: Blob) =>
+    request('/api/security/verify-voice', {
+      method: 'POST', body: blob,
+      headers: { 'Content-Type': 'application/octet-stream' } }, 60000),
   getConfig: () => request('/api/config'),
   putConfig: (cfg: any) => request('/api/config', { method: 'PUT', body: JSON.stringify(cfg) }),
   aiStatus: () => request('/api/ai/status', {}, 8000),

@@ -209,7 +209,8 @@ export async function sendCommand(raw: string, confirm = false): Promise<void> {
     }
   }
   try {
-    const res: any = await api.command(text, confirm);
+    const res: any = await api.command(text, confirm, lastSpeakerMatched);
+    if (res?.data?.locked) window.dispatchEvent(new CustomEvent('jarvis-locked'));
     if (res?.needs_confirmation) {
       s.set({ pendingConfirm: { text, prompt: res.reply || res.confirmation_prompt || 'Are you sure?' }, aiState: 'idle' });
       s.addMessage('jarvis', res.reply || 'That needs your confirmation first.');
@@ -266,8 +267,14 @@ export async function sendCommand(raw: string, confirm = false): Promise<void> {
 // and only acts when the wake word is heard (or during a 30s conversation
 // window after a wake). Capture pauses while JARVIS speaks or thinks so it
 // never hears itself.
-const VAD_ON = 0.07;        // level that starts an utterance (sustained 2 polls)
-const VAD_OFF = 0.04;       // below this counts as silence
+// Noise gate (v2.1.0): mic sensitivity slider scales thresholds so TV /
+// background voices don't trigger; wake word + enrolled speaker do the rest.
+function vadThresholds() {
+  const sens = Number(S().config?.voice_noise?.mic_sensitivity ?? 0.5);
+  const scale = 1.6 - Math.max(0, Math.min(1, sens)) * 1.1; // 0.5..1.6
+  return { on: 0.07 * scale, off: 0.04 * scale };
+}
+let lastSpeakerMatched: boolean | null = null;
 const POLL_MS = 50;
 const SILENCE_MS = 500;    // trailing silence that ends an utterance
 const MAX_UTTER_MS = 15000;
@@ -341,7 +348,7 @@ function startUtterance() {
     if (!capturingUtterance) { clearInterval(watcher); return; }
     const lvl = micLevel();
     peak = Math.max(peak, lvl);
-    if (lvl >= VAD_OFF) lastLoud = Date.now();
+    if (lvl >= vadThresholds().off) lastLoud = Date.now();
     const now = Date.now();
     const silenceWaitMs = now - lastLoud;
     if (silenceWaitMs < SILENCE_MS && now - startedAt < MAX_UTTER_MS && S().listening) return;
@@ -354,6 +361,17 @@ function startUtterance() {
     S().set({ aiState: 'thinking' });
     const transcribeStartedAt = Date.now();
     try {
+      // Voice authorization: verify enrolled speaker before acting.
+      if (S().config?.security?.voice_auth_enabled) {
+        try {
+          const v: any = await api.verifyVoice(blob);
+          lastSpeakerMatched = !!v?.matched;
+          S().addLog(v?.matched ? 'info' : 'warn',
+            v?.matched ? `🔐 Voice pehchani: ${v.name} (${v.score})`
+                       : `🔒 Unknown voice ignore (score ${v?.score ?? 0})`);
+          if (!v?.matched) { processing = false; return; }
+        } catch { lastSpeakerMatched = null; }
+      } else lastSpeakerMatched = null;
       const res: any = await api.transcribe(blob);
       const transcribeMs = res?.transcribe_ms ?? (Date.now() - transcribeStartedAt);
       if (res?.success && res.text) {
@@ -417,7 +435,7 @@ export async function toggleListening(force?: boolean) {
   let loudPolls = 0;
   vadTimer = setInterval(() => {
     if (!S().listening || capturingUtterance || jarvisBusy()) { loudPolls = 0; return; }
-    if (micLevel() >= VAD_ON) {
+    if (micLevel() >= vadThresholds().on) {
       loudPolls += 1;
       if (loudPolls >= 2) { loudPolls = 0; startUtterance(); }
     } else {

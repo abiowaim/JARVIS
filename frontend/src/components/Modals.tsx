@@ -8,6 +8,7 @@ import {
 import { useStore } from '../store/store';
 import { api, errMsg } from '../lib/api';
 import { sendCommand, toggleListening, setThemeMode } from '../lib/actions';
+import { startMicAnalyser, stopMicAnalyser, beginPcmCapture, endPcmCapture, micLevel } from '../lib/audio';
 
 const getPath = (obj: any, path: string, fallback: any = '') => {
   let cur = obj;
@@ -97,7 +98,8 @@ export function SettingsModal() {
   const sections = [
     ['general', User, 'General'], ['ai', Cpu, 'AI'], ['accounts', Mail, 'Accounts'], ['voice', Mic, 'Voice'],
     ['camera', Camera, 'Camera'], ['appearance', Palette, 'Appearance'],
-    ['privacy', Shield, 'Privacy'], ['advanced', Wrench, 'Advanced'],
+    ['privacy', Shield, 'Privacy'], ['security', Shield, 'Security'],
+    ['advanced', Wrench, 'Advanced'],
   ] as const;
   const models: string[] = aiStatus?.models || [];
 
@@ -475,6 +477,92 @@ export function SettingsModal() {
               <Toggle label="Telemetry stays on this machine" value={g('privacy.telemetry_local_only', true)} onChange={(v: boolean) => put('privacy.telemetry_local_only', v)} />
               <Toggle label="Share anonymous diagnostics" value={g('privacy.share_diagnostics', false)} onChange={(v: boolean) => put('privacy.share_diagnostics', v)} />
               <p className="hint">JARVIS runs on this machine. Weather lookups are the only routine outbound request.</p>
+            </>}
+            {section === 'security' && <>
+              <h3>🔒 PIN lock</h3>
+              <p className="hint">JARVIS khulne par PIN mangega. "Lock jarvis" bolne se bhi
+                lock ho jayega. PIN bhool jayein to JARVIS data folder mein
+                config.json se "security" section delete karein (recovery).</p>
+              <Field label="New PIN (4-12 digits)">
+                <input type="password" inputMode="numeric" placeholder="••••"
+                  onChange={(e) => { (window as any).__jarvisPin = e.target.value; }} />
+              </Field>
+              <button className="btn" onClick={async () => {
+                try { const r: any = await api.setPin((window as any).__jarvisPin || '');
+                  toast(r?.success ? 'success' : 'error', r?.success ? 'PIN set ho gaya' : (r?.reason || 'PIN fail'));
+                } catch (e: any) { toast('error', errMsg(e)); }
+              }}>Set / change PIN</button>
+              <button className="btn" onClick={async () => {
+                try { const r: any = await api.removePin((window as any).__jarvisPin || '');
+                  toast(r?.success ? 'success' : 'error', r?.success ? 'PIN remove ho gaya' : (r?.reason || 'PIN ghalat'));
+                } catch (e: any) { toast('error', errMsg(e)); }
+              }}>Remove PIN (current PIN likhein)</button>
+              <Toggle label="Lock on start" value={g('security.lock_on_start', true)}
+                onChange={(v: boolean) => put('security.lock_on_start', v)} />
+              <Field label="Idle lock (minutes, 0 = off)">
+                <input type="number" min={0} max={240} value={g('security.idle_lock_minutes', 0)}
+                  onChange={(e) => put('security.idle_lock_minutes', Number(e.target.value))} />
+              </Field>
+              <h3>🎤 Voice authorization (sirf aap + walid sahab)</h3>
+              <p className="hint">Har shakhs 3 short jumlay record kare. Aawaz profile sirf
+                is PC par rehta hai, kabhi upload nahi hota. Yeh ghar ke doosre
+                logon/TV ko rokne ke liye hai — bank-grade biometrics nahi.</p>
+              <Toggle label="Sirf enrolled aawazein command dein" value={g('security.voice_auth_enabled', false)}
+                onChange={(v: boolean) => put('security.voice_auth_enabled', v)} />
+              <Field label={`Speaker threshold (${g('security.speaker_threshold', 0.72)})`}>
+                <input type="range" min={0.5} max={0.95} step={0.01}
+                  value={g('security.speaker_threshold', 0.72)}
+                  onChange={(e) => put('security.speaker_threshold', Number(e.target.value))} />
+              </Field>
+              {['Adnan', 'Father'].map((name) => (
+                <button key={name} className="btn" onClick={async () => {
+                  try {
+                    toast('info', `${name}: 3 second bolein — "Jarvis, meri aawaz pehchano"`);
+                    await startMicAnalyser();
+                    beginPcmCapture();
+                    await new Promise((r) => setTimeout(r, 3000));
+                    const blob = endPcmCapture();
+                    stopMicAnalyser();
+                    if (!blob) { toast('error', 'Recording fail'); return; }
+                    const r: any = await api.enrollVoice(name, blob);
+                    toast(r?.success ? 'success' : 'error',
+                      r?.success ? `${name} sample ${r.samples}/3 save` : (r?.reason || 'Enroll fail'));
+                  } catch (e: any) { stopMicAnalyser(); toast('error', errMsg(e)); }
+                }}>🎙️ Record {name} voice sample (3s)</button>
+              ))}
+              <button className="btn" onClick={async () => {
+                try {
+                  toast('info', 'Test: 3 second bolein');
+                  await startMicAnalyser(); beginPcmCapture();
+                  await new Promise((r) => setTimeout(r, 3000));
+                  const blob = endPcmCapture(); stopMicAnalyser();
+                  if (!blob) return;
+                  const r: any = await api.verifyVoice(blob);
+                  toast(r?.matched ? 'success' : 'error',
+                    r?.matched ? `Pehchan: ${r.name} (score ${r.score})`
+                               : `Unknown voice (score ${r?.score ?? 0})`);
+                } catch (e: any) { stopMicAnalyser(); toast('error', errMsg(e)); }
+              }}>Test voice pehchan</button>
+              <h3>🔇 Background noise</h3>
+              <Toggle label="Noise suppression (TV/doosri aawazein ignore)" value={g('voice_noise.noise_suppression', true)}
+                onChange={(v: boolean) => put('voice_noise.noise_suppression', v)} />
+              <Field label={`Mic sensitivity (${g('voice_noise.mic_sensitivity', 0.5)}) — kam = zyada noise ignore`}>
+                <input type="range" min={0} max={1} step={0.05}
+                  value={g('voice_noise.mic_sensitivity', 0.5)}
+                  onChange={(e) => put('voice_noise.mic_sensitivity', Number(e.target.value))} />
+              </Field>
+              <button className="btn" onClick={async () => {
+                try {
+                  await startMicAnalyser();
+                  let peak = 0;
+                  const iv = setInterval(() => { peak = Math.max(peak, micLevel()); }, 50);
+                  await new Promise((r) => setTimeout(r, 3000));
+                  clearInterval(iv); stopMicAnalyser();
+                  toast('info', `Noise level peak ${peak.toFixed(2)} — ` +
+                    (peak > 0.15 ? 'shor zyada hai, sensitivity kam karein'
+                                 : 'theek hai'));
+                } catch (e: any) { stopMicAnalyser(); toast('error', errMsg(e)); }
+              }}>Noise test (3s, khamosh rahein)</button>
             </>}
             {section === 'advanced' && <>
               <Field label="Backend port (set by Electron at launch)"><input disabled value={useStore.getState().backendPort} /></Field>

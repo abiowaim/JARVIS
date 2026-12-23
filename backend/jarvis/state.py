@@ -108,6 +108,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "contacts": [],  # [{name, email, phone}]
     "screen": {"watch_enabled": False, "watch_interval_seconds": 30},
+    "security": {"lock_on_start": True, "idle_lock_minutes": 0,
+                 "voice_auth_enabled": False, "speaker_threshold": 0.72},
+    "voice_noise": {"mic_sensitivity": 0.5, "noise_suppression": True},
     "lecture": {"level": "beginner", "language": "english", "course": ""},
     # Always-available (v2.0.9): new installs start with Windows, hide to
     # tray instead of quitting, and resume wake-word listening on launch /

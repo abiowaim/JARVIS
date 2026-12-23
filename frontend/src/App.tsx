@@ -352,6 +352,8 @@ export default function App() {
   const s = useStore();
   const [setupStatus, setSetupStatus] = useState<any>(null);
   const [muted, setMuted] = useState(false);
+  const [locked, setLocked] = useState(false);
+  const [pin, setPin] = useState('');
   const electron = typeof window !== 'undefined' ? window.jarvisElectron : undefined;
   const bootedRef = useRef(false);
 
@@ -470,6 +472,9 @@ export default function App() {
       (boot as any).cleanup = () => clearInterval(id);
     };
     boot();
+    api.securityStatus().then((r: any) => setLocked(!!r?.locked)).catch(() => {});
+    const onLocked = () => setLocked(true);
+    window.addEventListener('jarvis-locked', onLocked);
     window.jarvisElectron?.onPushToTalk(() => toggleListening());
     window.jarvisElectron?.onMiniMuteMic?.(() => {
       if (useStore.getState().listening) toggleListening(false);
@@ -512,9 +517,10 @@ export default function App() {
 
   // Mini floating orb mirrors core state (listening/thinking/speaking).
   useEffect(() => {
-    const state = s.listening && s.aiState === 'idle' ? 'listening' : s.aiState;
+    const state = locked ? 'locked'
+      : s.listening && s.aiState === 'idle' ? 'listening' : s.aiState;
     window.jarvisElectron?.setMiniState?.(state, s.theme);
-  }, [s.aiState, s.listening, s.theme]);
+  }, [s.aiState, s.listening, s.theme, locked]);
 
   const aiOnline = s.aiStatus?.ollama_running ?? s.aiStatus?.available;
   const aiDot = !s.connected ? 'off' : aiOnline ? 'on' : 'warn';
@@ -522,6 +528,32 @@ export default function App() {
     : s.aiStatus ? (aiOnline ? `AI online · ${s.aiStatus.current_model || s.aiStatus.default_model || 'model ready'}` : 'Ollama not running')
     : 'Backend online';
 
+  if (locked) {
+    return (
+      <div className={`app theme-${s.theme}`} style={{ display: 'flex',
+        alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 16 }}>
+        <h1>J.A.R.V.I.S. 🔒</h1>
+        <p>PIN likhein, Sir.</p>
+        <input type="password" inputMode="numeric" value={pin} autoFocus
+          onChange={(e) => setPin(e.target.value)}
+          onKeyDown={async (e) => {
+            if (e.key !== 'Enter') return;
+            const r: any = await api.unlock(pin).catch(() => null);
+            if (r?.success) { setLocked(false); setPin(''); }
+            else s.toast('error', r?.reason || 'PIN ghalat hai');
+          }}
+          style={{ fontSize: 28, textAlign: 'center', letterSpacing: 8,
+                   padding: '10px 18px', borderRadius: 12 }} />
+        <button className="btn primary" onClick={async () => {
+          const r: any = await api.unlock(pin).catch(() => null);
+          if (r?.success) { setLocked(false); setPin(''); }
+          else s.toast('error', r?.reason || 'PIN ghalat hai');
+        }}>Unlock</button>
+        <small>PIN bhool gaye? JARVIS data folder mein config.json se
+          "security" section delete karein.</small>
+      </div>
+    );
+  }
   return (
     <div className={`app theme-${s.theme}`}>
       <div className="bg-grid" /><div className="bg-scan" /><LectureBoard />

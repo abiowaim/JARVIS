@@ -21,6 +21,8 @@
   body.thinking #ring,body.task #ring{animation-duration:1.1s}
   body.speaking #orb{animation:talk .45s ease-in-out infinite}
   body.error #orb{filter:hue-rotate(120deg) saturate(2)}
+  body.locked #orb{filter:grayscale(.85) brightness(.65);animation:none}
+  body.locked #label::after{content:' 🔒'}
   @keyframes breathe{0%,100%{transform:scale(.94)}50%{transform:scale(1.02)}}
   @keyframes pulse{0%,100%{transform:scale(.92)}50%{transform:scale(1.08)}}
   @keyframes talk{0%,100%{transform:scale(.96,1.04)}50%{transform:scale(1.05,.94)}}

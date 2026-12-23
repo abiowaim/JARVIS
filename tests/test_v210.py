@@ -374,3 +374,64 @@ def test_cloud_default_off_free():
     assert provider({}) == "local"
     assert provider({"ai": {"provider": "openai"}}) == "openai"
     assert provider({"ai": {"provider": "bogus"}}) == "local"
+
+
+# ---- Security + noise -------------------------------------------------------
+def _wav(freq=140, seconds=1.2, rate=16000):
+    import io as _io
+    import math as _math
+    import struct as _struct
+    import wave as _wave
+    buf = _io.BytesIO()
+    with _wave.open(buf, "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate)
+        frames = b"".join(
+            _struct.pack("<h", int(9000 * _math.sin(2 * _math.pi * freq * i / rate)
+                                   + 3000 * _math.sin(2 * _math.pi * freq * 2.7 * i / rate)))
+            for i in range(int(rate * seconds)))
+        w.writeframes(frames)
+    return buf.getvalue()
+
+
+def test_pin_hash_lock_rate_limit(tmp_path):
+    from jarvis.security import SecurityService
+    store = ConfigStore(tmp_path)
+    sec = SecurityService(store, EventHub(), logging.getLogger("t"))
+    assert sec.set_pin("1234")["success"]
+    assert "1234" not in str(store.get()["security"])  # hashed only
+    sec.lock()
+    assert sec.locked
+    for _ in range(5):
+        assert not sec.unlock("9999")["success"]
+    assert not sec.unlock("1234")["success"]  # lockout window
+    sec._lockout_until = 0
+    assert sec.unlock("1234")["success"] and not sec.locked
+
+
+def test_speaker_enroll_verify_threshold(tmp_path):
+    from jarvis.security import SecurityService
+    store = ConfigStore(tmp_path)
+    sec = SecurityService(store, EventHub(), logging.getLogger("t"))
+    for _ in range(3):
+        assert sec.enroll("Adnan", _wav(140))["success"]
+    same = sec.verify_voice(_wav(142))
+    assert same["matched"] and same["name"] == "Adnan"
+    other = sec.verify_voice(_wav(320))
+    assert other["score"] < same["score"]
+
+
+def test_router_locked_and_unknown_voice(tmp_path):
+    from jarvis.security import SecurityService
+    desktop = FakeDesktop()
+    router, store = _router(tmp_path, desktop)
+    sec = SecurityService(store, EventHub(), logging.getLogger("t"))
+    sec.set_pin("1234"); sec.lock()
+    router.security = sec
+    r = asyncio.run(router.handle("open chrome"))
+    assert r["action"] == "locked" and not r["success"]
+    sec.unlock("1234")
+    store.update({"security": {"voice_auth_enabled": True}})
+    r = asyncio.run(router.handle("open chrome", speaker_matched=False))
+    assert r["action"] == "voice_auth" and not r["success"]
+    r = asyncio.run(router.handle("lock jarvis"))
+    assert r["data"]["locked"] is True

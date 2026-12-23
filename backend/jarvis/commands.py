@@ -199,7 +199,7 @@ def _accepts_kind(obj) -> bool:
 
 class CommandRouter:
     def __init__(self, db, config_store, hub, ollama, weather, logger, email_service=None,
-                 agent=None, screen=None, desktop=None):
+                 agent=None, screen=None, desktop=None, security=None):
         self.db, self.config_store, self.hub = db, config_store, hub
         self.ollama, self.weather, self.logger = ollama, weather, logger
         self.email = email_service or EmailService(config_store)
@@ -209,6 +209,7 @@ class CommandRouter:
         self.execution = (ExecutionEngine(desktop, hub, logger, config_store)
                           if desktop is not None else None)
         self.images = ImageService(config_store, hub, logger)
+        self.security = security
         # Drafts awaiting the user's confirmation (confidential rule):
         # key = normalised command text, value = draft payload.
         self._pending_drafts: dict[str, dict] = {}
@@ -560,8 +561,29 @@ class CommandRouter:
             "agle step ki hidayat dein.", "execution", success=False,
             data={"steps": history})
 
-    async def handle(self, text: str, confirm: bool = False) -> dict:
+    async def handle(self, text: str, confirm: bool = False,
+                     speaker_matched: bool | None = None) -> dict:
         raw = (text or "").strip()
+        # Security gates (v2.1.0): PIN lock + enrolled-voice only.
+        if self.security is not None:
+            self.security.check_idle()
+            low0 = raw.lower()
+            if low0 in ("lock jarvis", "jarvis lock karo", "lock karo"):
+                self.security.lock()
+                return self._result("JARVIS lock ho gaya, Sir. PIN se khulega.",
+                                    "lock", data={"locked": True})
+            if self.security.locked:
+                return self._result(
+                    "JARVIS locked hai, Sir — pehle PIN likhein.",
+                    "locked", success=False, data={"locked": True})
+            self.security.touch()
+            cfg_sec = self.config_store.get().get("security", {})
+            if cfg_sec.get("voice_auth_enabled") and speaker_matched is False:
+                self.hub.publish("log", {"level": "warn", "message":
+                    "🔒 Unknown voice command ignored"})
+                return self._result(
+                    "Aawaz pehchani nahi gayi — command ignore kar di, Sir.",
+                    "voice_auth", success=False)
         cfg = self.config_store.get()
         sir = cfg.get("user", {}).get("address_form", "Sir")
         if not raw:

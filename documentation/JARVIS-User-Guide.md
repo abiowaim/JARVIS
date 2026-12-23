@@ -367,3 +367,14 @@ setting, default OFF — you never need it.
 - **General tasks:** Execution Mode agent observes the screen, plans one
   step at a time, and does it — only hard limits: confidential confirm,
   passwords/OTP/payment never, "stop task" anytime.
+
+### Security + noise (v2.1.0)
+
+Settings → Security: **PIN lock** (start par PIN, idle lock, "lock
+jarvis" voice; 5 ghalat koshishon par 1 minute rukawat; recovery data
+folder config.json se "security" delete), **voice authorization**
+(Adnan + walid sahab har ek 3 jumlay record karein; sirf enrolled
+aawazein command dengi, unknown aawaz ignore + log; profile sirf PC par,
+kabhi upload nahi), **noise control** (mic sensitivity slider, noise
+test, wake-word + enrolled speaker se TV/doosri aawazein ignore).
+Mini logo locked state mein 🔒 dikhata hai.
