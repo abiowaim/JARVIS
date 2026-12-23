@@ -120,7 +120,24 @@ export function SettingsModal() {
             {section === 'general' && <>
               <Field label="Assistant name"><input value={g('general.assistant_name', 'JARVIS')} onChange={(e) => put('general.assistant_name', e.target.value)} /></Field>
               <Field label="Your name"><input value={g('user.name', '')} onChange={(e) => put('user.name', e.target.value)} placeholder="e.g. Adnan" /></Field>
-              <Field label="Language"><input value={g('general.language', 'en')} onChange={(e) => put('general.language', e.target.value)} /></Field>
+              <Field label="Language / Zuban">
+                <select value={g('general.language', 'mix')} onChange={(e) => put('general.language', e.target.value)}>
+                  <option value="mix">Roman Urdu + English (recommended)</option>
+                  <option value="ur">Urdu script (اردو)</option>
+                  <option value="en">English</option>
+                </select>
+              </Field>
+              <Field label="Reply length (yapper control)">
+                <select value={g('general.reply_length', 'concise')} onChange={(e) => put('general.reply_length', e.target.value)}>
+                  <option value="concise">Concise — short jawab (recommended)</option>
+                  <option value="normal">Normal</option>
+                  <option value="detailed">Detailed</option>
+                </select>
+              </Field>
+              <Toggle label="Execution Mode — cursor se task khud kare (confidential pehle poochega)" value={g('general.execution_mode', true)} onChange={(v: boolean) => put('general.execution_mode', v)} />
+              <Toggle label="Mini floating logo — screen par hamesha rahe" value={g('general.mini_mode', true)} onChange={(v: boolean) => { put('general.mini_mode', v); (window as any).jarvisElectron?.setMiniMode?.(v); }} />
+              <Toggle label="Mini logo auto-show jab main window minimize/tray mein jaye" value={g('general.mini_auto_show', true)} onChange={(v: boolean) => { put('general.mini_auto_show', v); (window as any).jarvisElectron?.setMiniAutoShow?.(v); }} />
+              <p className="hint">Mini logo: click = JARVIS khole, double-click = baat karein, right-click = menu (mute mic / hide / quit), drag = jagah badlein. Voice: "mini mode on/off".</p>
               <Toggle label="Start with Windows (always available)" value={g('general.autostart', true)} onChange={(v: boolean) => put('general.autostart', v)} />
               <Toggle label="Always on top" value={g('general.always_on_top', false)} onChange={(v: boolean) => put('general.always_on_top', v)} />
               <Toggle label="Fullscreen" value={g('general.fullscreen', false)} onChange={(v: boolean) => put('general.fullscreen', v)} />
@@ -282,15 +299,17 @@ export function SettingsModal() {
                 : 'unknown (backend offline?)'}</b></p>
               <p className="hint">Click the mic once, then say "{g('voice.wake_word', 'Jarvis')}, open Chrome". Replies use the Windows voice. If words are misheard, switch to Accurate — it understands accents better.</p>
               <Field label="Speech recognition model">
-                <select value={g('voice.stt_model', 'base.en')} onChange={(e) => put('voice.stt_model', e.target.value)}>
-                  <option value="base.en">Fast (base.en, ~140MB download)</option>
-                  <option value="small.en">Accurate (small.en, ~460MB download) — recommended if words are unclear</option>
+                <select value={g('voice.stt_model', 'small')} onChange={(e) => put('voice.stt_model', e.target.value)}>
+                  <option value="small">Urdu + English (small multilingual, ~460MB) — recommended</option>
+                  <option value="base">Urdu + English fast (base multilingual, ~140MB)</option>
+                  <option value="base.en">English only fast (base.en, ~140MB)</option>
+                  <option value="small.en">English only accurate (small.en, ~460MB)</option>
                 </select>
               </Field>
               <button type="button" className="btn" disabled={sttBusy} onClick={async () => {
                 setSttBusy(true);
                 try {
-                  await api.putConfig({ voice: { stt_model: g('voice.stt_model', 'base.en') } });
+                  await api.putConfig({ voice: { stt_model: g('voice.stt_model', 'small') } });
                   toast('info', 'Downloading/preparing speech model…');
                   const r: any = await api.voiceWarmup();
                   if (r?.success) { toast('success', `Speech model ready (${r.model || ''})`); set({ voiceStatus: await api.voiceStatus() }); }
@@ -298,7 +317,7 @@ export function SettingsModal() {
                 } catch (e: any) { toast('error', `Speech model failed: ${errMsg(e)}`); }
                 finally { setSttBusy(false); }
               }}>{sttBusy ? 'Preparing…' : 'Download / prepare selected speech model'}</button>
-              <h3>Human voice (Piper, British)</h3>
+              <h3>Human voice (Piper — British + Urdu, offline)</h3>
               <p className="status-line">Piper voice: <b>{voiceStatus?.piper
                 ? `${voiceStatus.piper.voice} — ${voiceStatus.piper.detail}`
                 : 'unknown'}</b></p>
@@ -309,18 +328,38 @@ export function SettingsModal() {
                   <option value="en_GB-jenny_dioco-medium">Jenny — British female</option>
                 </select>
               </Field>
+              <Field label="Urdu voice">
+                <select value={g('voice.urdu_voice', 'ur_PK-fasih-medium')} onChange={(e) => put('voice.urdu_voice', e.target.value)}>
+                  <option value="ur_PK-fasih-medium">Fasih — Urdu (recommended)</option>
+                  <option value="ur_PK-aegis_female-medium">Aegis — Urdu female</option>
+                </select>
+              </Field>
               <button type="button" className="btn" disabled={sttBusy} onClick={async () => {
                 setSttBusy(true);
                 try {
                   await api.putConfig({ voice: { piper_voice: g('voice.piper_voice', 'en_GB-alan-medium') } });
                   toast('info', 'Downloading British voice…');
-                  const r: any = await api.downloadPiper();
+                  const r: any = await api.downloadPiper(g('voice.piper_voice', 'en_GB-alan-medium'));
                   if (r?.success) { toast('success', 'Human voice ready — JARVIS will use it now'); set({ voiceStatus: await api.voiceStatus() }); }
                   else toast('error', `Voice download failed: ${r?.reason || 'unknown'}`);
                 } catch (e: any) { toast('error', `Voice download failed: ${errMsg(e)}`); }
                 finally { setSttBusy(false); }
               }}>{sttBusy ? 'Downloading…' : 'Download British voice'}</button>
-              <p className="hint">Until downloaded, replies use the Windows voice.</p>
+              <button type="button" className="btn" disabled={sttBusy} onClick={async () => {
+                setSttBusy(true);
+                try {
+                  await api.putConfig({ voice: { urdu_voice: g('voice.urdu_voice', 'ur_PK-fasih-medium') } });
+                  toast('info', 'Urdu voice download ho rahi hai (~65MB, offline chalegi)…');
+                  const r: any = await api.downloadPiper(g('voice.urdu_voice', 'ur_PK-fasih-medium'));
+                  if (r?.success) { toast('success', 'Urdu voice ready — "urdu mein baat karo" bolein'); set({ voiceStatus: await api.voiceStatus() }); }
+                  else toast('error', `Urdu voice download failed: ${r?.reason || 'unknown'}`);
+                } catch (e: any) { toast('error', `Urdu voice download failed: ${errMsg(e)}`); }
+                finally { setSttBusy(false); }
+              }}>{sttBusy ? 'Downloading…' : 'Download Urdu voice'}</button>
+              <p className="status-line">Urdu voice: <b>{voiceStatus?.piper
+                ? `${voiceStatus.piper.urdu_voice || 'ur_PK-fasih-medium'} — ${voiceStatus.piper.urdu_downloaded ? 'ready (offline)' : 'not downloaded'}`
+                : 'unknown'}</b></p>
+              <p className="hint">Until downloaded, replies use the Windows voice. Urdu script replies Urdu voice mein, Roman Urdu/English British voice mein boli jati hain.</p>
               <Toggle label="Wake word enabled" value={g('voice.wake_word_enabled', true)} onChange={(v: boolean) => put('voice.wake_word_enabled', v)} />
               <Field label="Wake word"><input value={g('voice.wake_word', 'Jarvis')} onChange={(e) => put('voice.wake_word', e.target.value)} /></Field>
               <Toggle label="Text-to-speech replies" value={g('voice.tts_enabled', true)} onChange={(v: boolean) => put('voice.tts_enabled', v)} />

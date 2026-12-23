@@ -81,10 +81,10 @@ def cmd(client, text, **kw):
 
 
 def test_command_greeting_time_help(client):
-    assert "Always, Sir" in cmd(client, "Jarvis, are you there?")["reply"]
+    assert "hazir, Sir" in cmd(client, "Jarvis, are you there?")["reply"]  # v2.1.0 Roman Urdu default
     assert cmd(client, "what time is it")["action"] == "time"
     assert cmd(client, "what is the date")["action"] == "date"
-    assert "open apps" in cmd(client, "help")["reply"]
+    assert "WhatsApp" in cmd(client, "help")["reply"]  # v2.1.0 concise help
 
 
 def test_command_remember_recall_forget(client):
@@ -319,7 +319,7 @@ def test_chat_payload_fast_no_tools_think_off(client, app):
     assert payload["think"] is False
     assert payload["keep_alive"] == "60m"
     assert payload["options"]["num_ctx"] == 2048
-    assert payload["options"]["num_predict"] == 120
+    assert payload["options"]["num_predict"] == 80  # v2.1.0 concise anti-yapper
     assert payload["options"]["num_thread"] >= 1
     assert len(payload["messages"]) == 9  # system + last 4 turns (v2.0.5)
     assert trim_history(msgs)[0]["role"] == "system"

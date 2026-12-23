@@ -16,6 +16,11 @@ declare global {
       onBackendRestarting?: (cb: (info: any) => void) => void;
       onBackendReady?: (cb: () => void) => void;
       onEmergencyStop?: (cb: () => void) => void;
+      setMiniMode?: (v: boolean) => void;
+      setMiniAutoShow?: (v: boolean) => void;
+      setMiniState?: (state: string, theme: string) => void;
+      onMiniMuteMic?: (cb: () => void) => void;
+      onMiniModeChanged?: (cb: (on: boolean) => void) => void;
       isElectron: boolean;
     };
   }
@@ -103,7 +108,7 @@ export const api = {
       headers: { 'Content-Type': 'application/octet-stream' },
     }, 300000),
   visionStatus: () => request('/api/vision/status', {}, 8000),
-  downloadPiper: () => request('/api/voice/download-piper', { method: 'POST', body: '{}' }, 900000),
+  downloadPiper: (voice?: string) => request('/api/voice/download-piper', { method: 'POST', body: JSON.stringify({ voice: voice || null }) }, 900000),
   agentStop: () => request('/api/agent/stop', { method: 'POST', body: '{}' }, 10000),
   screenWatch: (on: boolean) =>
     request('/api/screen/watch', { method: 'POST', body: JSON.stringify({ text: on ? 'on' : 'off' }) }, 10000),

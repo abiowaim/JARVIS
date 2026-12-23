@@ -53,7 +53,7 @@ def test_help_mentions_crimson_mode(client):
 
 def test_version_is_209(client):
     health = client.get("/health").json()
-    assert health["version"] == "2.0.9"
+    assert health["version"] == "2.1.0"
 
 
 # ---- Always-available: defaults + migration (v2.0.9) -----------------------

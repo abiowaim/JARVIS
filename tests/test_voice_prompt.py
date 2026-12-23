@@ -27,6 +27,10 @@ def test_prompt_handles_missing_config():
 
 
 def test_resolve_stt_model_variants():
-    assert resolve_stt_model({}) == "base.en"
-    assert resolve_stt_model({"voice": {"stt_model": "base"}}) == "base.en"
-    assert resolve_stt_model({"voice": {"stt_model": "small.en"}}) == "small.en"
+    # v2.1.0: default Roman Urdu -> multilingual small; English-only
+    # models only stay when language is English.
+    assert resolve_stt_model({}) == "small"
+    assert resolve_stt_model({"voice": {"stt_model": "base.en"}}) == "small"
+    en = {"general": {"language": "en"}}
+    assert resolve_stt_model({**en, "voice": {"stt_model": "base"}}) == "base.en"
+    assert resolve_stt_model({**en, "voice": {"stt_model": "small.en"}}) == "small.en"

@@ -29,6 +29,25 @@ contextBridge.exposeInMainWorld('jarvisElectron', {
     ipcRenderer.removeAllListeners('jarvis:emergency-stop');
     ipcRenderer.on('jarvis:emergency-stop', () => cb());
   },
+  setMiniMode: (v) => ipcRenderer.send('settings:set-mini-mode', !!v),
+  setMiniAutoShow: (v) => ipcRenderer.send('settings:set-mini-auto-show', !!v),
+  setMiniState: (state, theme) => ipcRenderer.send('mini:set-state', state, theme),
+  miniClick: () => ipcRenderer.send('mini:click'),
+  miniDoubleClick: () => ipcRenderer.send('mini:double-click'),
+  miniContextMenu: () => ipcRenderer.send('mini:context-menu'),
+  miniDrag: (dx, dy) => ipcRenderer.send('mini:drag', dx, dy),
+  onMiniState: (cb) => {
+    ipcRenderer.removeAllListeners('mini:state');
+    ipcRenderer.on('mini:state', (_e, state, theme) => cb(state, theme));
+  },
+  onMiniMuteMic: (cb) => {
+    ipcRenderer.removeAllListeners('jarvis:mini-mute-mic');
+    ipcRenderer.on('jarvis:mini-mute-mic', () => cb());
+  },
+  onMiniModeChanged: (cb) => {
+    ipcRenderer.removeAllListeners('jarvis:mini-mode-changed');
+    ipcRenderer.on('jarvis:mini-mode-changed', (_e, on) => cb(on));
+  },
   onPushToTalk: (cb) => {
     ipcRenderer.removeAllListeners('jarvis:push-to-talk');
     ipcRenderer.on('jarvis:push-to-talk', () => cb());

@@ -16,14 +16,22 @@ def _has(module: str) -> bool:
 
 
 def resolve_stt_model(config: dict | None = None) -> str:
-    """English-only base.en default; legacy saved "base" maps to it (v2.0.3)."""
-    name = str((config or {}).get("voice", {}).get("stt_model") or "base.en").strip()
-    return "base.en" if name == "base" else name
+    """Urdu/mix needs a multilingual model: English-only *.en models
+    cannot hear Urdu, so they map to multilingual "small" (v2.1.0)."""
+    from .i18n import reply_language
+    name = str((config or {}).get("voice", {}).get("stt_model") or "small").strip()
+    if name == "base":
+        name = "base.en"
+    if reply_language(config) in ("ur", "mix") and name.endswith(".en"):
+        return "small"
+    return name
 
 
 STT_MODELS = {
-    "base.en": {"label": "Fast (base.en)", "size_mb": 140},
-    "small.en": {"label": "Accurate (small.en)", "size_mb": 460},
+    "small": {"label": "Urdu + English (small multilingual)", "size_mb": 460},
+    "base": {"label": "Urdu + English fast (base multilingual)", "size_mb": 140},
+    "base.en": {"label": "English fast (base.en)", "size_mb": 140},
+    "small.en": {"label": "English accurate (small.en)", "size_mb": 460},
 }
 
 
@@ -33,7 +41,10 @@ def build_initial_prompt(config: dict | None = None) -> str:
     words = ("Jarvis, open Chrome, YouTube, WhatsApp, chess.com, play, call, "
              "message, email, weather in Lahore, volume, screenshot, "
              "Visual Studio Code, Spotify, Gmail, reminder, timer, "
-             "remember, shutdown, lock my computer")
+             "remember, shutdown, lock my computer, kholo, band karo, "
+             "chalao, bhejo, parho, likho, batao, alarm lagao, "
+             "meeting lagao, mouse ghumao, scroll karo, "
+             "کھولو، بند کرو، چلاؤ، بھیجو، پڑھو، لکھو، بتاؤ")
     contacts = (config or {}).get("contacts") or []
     names = [str(c.get("name", "")).strip() for c in contacts
              if isinstance(c, dict) and str(c.get("name", "")).strip()]
@@ -160,9 +171,16 @@ class VoiceService:
             with self._stt_lock:
                 model = self._ensure_model()
                 model_name = resolve_stt_model(self.config_store.get())
+                from .i18n import reply_language
+                lang_cfg = str(cfg.get("language") or "auto").lower()
+                # Urdu/mix: auto-detect ur/en per utterance (None = detect).
+                stt_language = None if (
+                    lang_cfg in ("auto", "ur", "mix", "urdu")
+                    or reply_language(self.config_store.get()) in ("ur", "mix")
+                ) else "en"
                 segments, info = model.transcribe(
                     io.BytesIO(wav_bytes),
-                    language=cfg.get("language") or "en",
+                    language=stt_language,
                     initial_prompt=build_initial_prompt(self.config_store.get()),
                     temperature=0,
                     # beam 5 on base.en (accuracy, still fast on 8 cores);
@@ -188,25 +206,39 @@ class VoiceService:
         "en_GB-alan-medium": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/alan/medium/en_GB-alan-medium.onnx",
         "en_GB-ryan-high": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/ryan/high/en_GB-ryan-high.onnx",
         "en_GB-jenny_dioco-medium": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/jenny_dioco/medium/en_GB-jenny_dioco-medium.onnx",
+        # Offline Urdu voices (verified in rhasspy/piper-voices ur/ur_PK).
+        "ur_PK-fasih-medium": "https://huggingface.co/rhasspy/piper-voices/resolve/main/ur/ur_PK/fasih/medium/ur_PK-fasih-medium.onnx",
+        "ur_PK-aegis_female-medium": "https://huggingface.co/rhasspy/piper-voices/resolve/main/ur/ur_PK/aegis_female/medium/ur_PK-aegis_female-medium.onnx",
     }
 
-    def piper_voice_path(self) -> Path:
+    def piper_voice_path(self, name: str | None = None) -> Path:
         cfg = self.config_store.get().get("voice", {})
-        name = cfg.get("piper_voice") or "en_GB-alan-medium"
-        return Path(self.config_store.data_dir) / "voices" / f"{name}.onnx"
+        voice_name = name or cfg.get("piper_voice") or "en_GB-alan-medium"
+        return Path(self.config_store.data_dir) / "voices" / f"{voice_name}.onnx"
+
+    def urdu_voice_path(self) -> Path:
+        cfg = self.config_store.get().get("voice", {})
+        return self.piper_voice_path(cfg.get("urdu_voice") or "ur_PK-fasih-medium")
 
     def piper_status(self) -> dict:
         path = self.piper_voice_path()
+        urdu = self.urdu_voice_path()
+        voices = {name: self.piper_voice_path(name).exists()
+                  for name in self.PIPER_VOICES}
         return {"available": _has("piper"), "engine": "piper",
                 "voice": path.stem, "downloaded": path.exists(),
+                "urdu_voice": urdu.stem, "urdu_downloaded": urdu.exists(),
+                "voices": voices,
+                "any_downloaded": any(voices.values()),
                 "detail": ("ready" if path.exists() and _has("piper") else
-                           "download the British voice in Settings, Voice"
+                           "download a voice in Settings, Voice"
                            if _has("piper") else "piper-tts not in this build")}
 
-    async def download_piper_voice(self, progress=None) -> dict:
-        """Download selected Piper voice (.onnx + .onnx.json) with progress."""
+    async def download_piper_voice(self, progress=None,
+                                   voice_name: str | None = None) -> dict:
+        """Download a Piper voice (.onnx + .onnx.json) with progress."""
         import httpx
-        path = self.piper_voice_path()
+        path = self.piper_voice_path(voice_name)
         url = self.PIPER_VOICES.get(path.stem)
         if not url:
             return {"success": False, "reason": f"Unknown voice {path.stem}"}
@@ -228,7 +260,13 @@ class VoiceService:
                                 if progress and total:
                                     progress(round(100 * done / total, 1))
             cfg = self.config_store.get().get("voice", {})
-            self.config_store.update({"voice": {**cfg, "tts_model_path": str(path)}})
+            patch = {"voice": {**cfg}}
+            if path.stem.startswith("ur_"):
+                patch["voice"]["urdu_voice"] = path.stem
+            else:
+                patch["voice"]["piper_voice"] = path.stem
+                patch["voice"]["tts_model_path"] = str(path)
+            self.config_store.update(patch)
             return {"success": True, **self.piper_status()}
         except Exception as exc:  # noqa: BLE001
             self.logger.exception("piper voice download failed")
@@ -239,11 +277,26 @@ class VoiceService:
         if not _has("piper"):
             return None, {"success": False, "reason": "Text-to-speech unavailable: piper-tts is not installed."}
         cfg = self.config_store.get().get("voice", {})
-        model_path = cfg.get("tts_model_path") or str(self.piper_voice_path())
-        if not Path(model_path).exists():
+        # Urdu script (or Urdu mode) -> offline Urdu Piper voice when
+        # downloaded; Roman Urdu/English -> British voice. Fall back to
+        # whichever voice exists so speech never silently dies.
+        import re as _re
+        from .i18n import reply_language
+        wants_urdu = bool(_re.search(r"[\u0600-\u06FF]", text)) or \
+            reply_language(self.config_store.get()) == "ur"
+        urdu_path = self.urdu_voice_path()
+        english_path = Path(cfg.get("tts_model_path")
+                            or str(self.piper_voice_path()))
+        if wants_urdu and urdu_path.exists():
+            model_path = str(urdu_path)
+        elif english_path.exists():
+            model_path = str(english_path)
+        elif urdu_path.exists():
+            model_path = str(urdu_path)
+        else:
             return None, {"success": False,
                           "reason": "Piper voice not downloaded yet — Settings, Voice, "
-                                    "Download British voice."}
+                                    "Download voice (British / Urdu)."}
         try:
             import wave
 

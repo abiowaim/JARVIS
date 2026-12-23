@@ -1,6 +1,6 @@
 # JARVIS User Guide
 
-J.A.R.V.I.S. AI Desktop Assistant, version 2.0.9, by ClickLytics.
+J.A.R.V.I.S. AI Desktop Assistant, version 2.1.0, by ClickLytics.
 A friendly guide for everyday use. No technical knowledge needed.
 
 ## What is JARVIS?
@@ -319,3 +319,30 @@ JARVIS is designed to stay ready like part of your system:
 - Optional: Settings → General → **Say "Jarvis is ready" on launch**
   (off by default).
 - All settings are preserved across shutdown and upgrades.
+
+
+## New in v2.1.0 — Urdu, concise, Execution Mode, mini logo
+
+- **Urdu:** JARVIS now speaks Roman Urdu + English by default and
+  understands Urdu/Roman Urdu commands: "chrome kholo", "whatsapp parho",
+  "Ahmed ko WhatsApp par message likho ke class kal 10 baje hai",
+  "kal subah 7 baje alarm lagao", "mouse ghumao", "yeh kya hai screen par".
+  Settings → General → Language: Roman Urdu / Urdu script / English.
+  Settings → Voice → **Download Urdu voice** (offline, ~65MB) and the
+  Urdu+English speech model (small multilingual, ~460MB first use).
+- **Concise (anti-yapper):** short 1-2 sentence replies by default.
+  Say "detail mein batao ..." when you want the long answer.
+  Settings → General → Reply length.
+- **Execution Mode:** JARVIS performs multi-step tasks with your cursor —
+  WhatsApp message (types the draft, stops, asks before sending),
+  "Chrome mein Hajvery College search karo aur pehla result kholo",
+  YouTube play, Notepad/Word dictation, open file/folder, screenshot,
+  clipboard, window snap, brightness. Say "execution mode on/off" or
+  "stop task" anytime. Confidential actions still ask first.
+- **WhatsApp fixed/hardened:** prefers the WhatsApp Desktop app, else
+  WhatsApp Web; finds the chat by search, types, verifies on screen,
+  asks, then presses send. If a QR code is showing, scan it once.
+- **Mini floating logo:** a small glowing orb stays on your screen over
+  other apps/tabs. Click = open JARVIS, double-click = talk,
+  right-click = menu (mute mic / hide / quit), drag = move it.
+  Voice: "mini mode on/off". Settings → General.

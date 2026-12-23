@@ -29,7 +29,7 @@ from .lecture import generate_lecture, save_lecture_notes
 from .screen import ScreenService
 from .voice import VoiceService
 
-VERSION = "2.0.9"
+VERSION = "2.1.0"
 
 
 class CommandRequest(BaseModel):
@@ -75,6 +75,10 @@ class PullIn(BaseModel):
 
 class SpeakIn(BaseModel):
     text: str
+
+
+class PiperDownloadIn(BaseModel):
+    voice: str | None = None
 
 
 class GestureIn(BaseModel):
@@ -326,8 +330,13 @@ def create_app(data_dir: str | Path | None = None, token: str | None = None,
         if not messages:
             return JSONResponse({"detail": "messages or message required"}, status_code=422)
 
+        detail = any("detail mein" in str(m.get("content") or "").lower()
+                     or "detail:" in str(m.get("content") or "").lower()
+                     for m in messages if m.get("role") == "user")
         async def stream():
-            async for chunk in ollama.chat_stream(messages, model=payload.model, tools=payload.tools):
+            async for chunk in ollama.chat_stream(
+                    messages, model=payload.model, tools=payload.tools,
+                    num_predict=500 if detail else 80):
                 if chunk["type"] == "token" and chunk.get("content"):
                     hub.publish("assistant_token", {"content": chunk["content"]})
                 if chunk["type"] == "timing":
@@ -467,12 +476,15 @@ def create_app(data_dir: str | Path | None = None, token: str | None = None,
         return Response(content=wav, media_type="audio/wav")
 
     @app.post("/api/voice/download-piper")
-    async def download_piper():
-        """Download the British Piper voice (explicit user click = consent)."""
+    async def download_piper(payload: PiperDownloadIn | None = None):
+        """Download a Piper voice — British or Urdu (click = consent)."""
+        voice_name = payload.voice if payload else None
         def progress(percent):
-            hub.publish("download_progress", {"model": "British voice (Piper)",
-                                              "status": "downloading", "percent": percent})
-        result = await voice.download_piper_voice(progress=progress)
+            hub.publish("download_progress",
+                        {"model": f"Voice {voice_name or 'British'} (Piper)",
+                         "status": "downloading", "percent": percent})
+        result = await voice.download_piper_voice(progress=progress,
+                                                  voice_name=voice_name)
         return result if result["success"] else JSONResponse(result, status_code=503)
 
     # ---- agent / screen / lecture ------------------------------------------

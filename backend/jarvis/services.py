@@ -119,7 +119,10 @@ class OllamaClient:
             "keep_alive": "60m",
             "options": {"temperature": cfg.get("temperature", 0.7) if temperature is None else temperature,
                         "num_ctx": num_ctx or 2048,
-                        "num_predict": num_predict or 120,
+                        "num_predict": num_predict or (
+                            80 if str((self.config_store.get().get("general") or {})
+                                      .get("reply_length") or "concise") == "concise"
+                            else 120),
                         "num_thread": physical_cores()},
         }
         if "qwen3" in chosen:  # reasoning model: no silent thinking phase

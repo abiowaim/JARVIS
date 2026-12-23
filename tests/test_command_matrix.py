@@ -35,7 +35,8 @@ def qa(client, monkeypatch):
     monkeypatch.setattr(app.state.router.email, "configured", lambda: True)
     monkeypatch.setattr(app.state.router.email, "send",
                         lambda to, subject, body: {"success": True, "to": to})
-    client.put("/api/config", json={"privacy": {"full_control": True}})
+    client.put("/api/config", json={"privacy": {"full_control": True},
+                                    "general": {"execution_mode": False}})  # cursor recipes: test_v210
     app.state.db.create("memories", {"content": "my car is white", "category": "general", "pinned": 0})
     client.put("/api/accounts", json={"contacts": [
         {"name": "Ahmed", "email": "ahmed@example.com", "phone": "0345 1234567"}]})

@@ -56,7 +56,14 @@ const QUICK_ACTIONS: Array<{ label: string; icon: any; command?: string; fill?: 
   { label: 'Screen', icon: Monitor, command: "what's on my screen" },
   { label: 'Meeting', icon: CalendarClock, fill: 'setup meeting with Ahmed tomorrow at 5pm about admissions' },
 ];
+const URDU_LABELS: Record<string, string> = {
+  Lecture: 'Lecture parhao', Chess: 'Chess khelo', Email: 'Email parho',
+  WhatsApp: 'WhatsApp parho', 'SEO Audit': 'SEO check', Screen: 'Screen dekho',
+  Meeting: 'Meeting lagao',
+};
 function QuickChips() {
+  const lang = useStore((s) => s.config?.general?.language || 'mix');
+  const urdu = lang === 'ur' || lang === 'mix';
   return (
     <div className="quick-chips" aria-label="Quick actions">
       {QUICK_ACTIONS.map(({ label, icon: Icon, command, fill }) => (
@@ -65,7 +72,7 @@ function QuickChips() {
             if (command) sendCommand(command);
             else if (fill) window.dispatchEvent(new CustomEvent('jarvis-fill-input', { detail: fill }));
           }}>
-          <Icon size={14} /> {label}
+          <Icon size={14} /> {urdu ? (URDU_LABELS[label] || label) : label}
         </button>
       ))}
     </div>
@@ -462,6 +469,15 @@ export default function App() {
     };
     boot();
     window.jarvisElectron?.onPushToTalk(() => toggleListening());
+    window.jarvisElectron?.onMiniMuteMic?.(() => {
+      if (useStore.getState().listening) toggleListening(false);
+      useStore.getState().toast('info', 'Mic mute — mini logo se dobara on karein');
+    });
+    window.jarvisElectron?.onMiniModeChanged?.((on: boolean) => {
+      const c = useStore.getState().config || {};
+      useStore.getState().set({ config: { ...c, general: { ...(c.general || {}), mini_mode: on } } });
+      api.putConfig({ general: { mini_mode: on } }).catch(() => {});
+    });
     window.jarvisElectron?.onSystemResumed?.(async () => {
       const store = useStore.getState();
       store.addLog('info', '☀ System resumed — checking backend and listening');
@@ -492,6 +508,12 @@ export default function App() {
     return () => { alive = false; clearTimeout(wsTimer); try { ws?.close(); } catch { /* noop */ } (boot as any).cleanup?.(); };
   }, []);
 
+  // Mini floating orb mirrors core state (listening/thinking/speaking).
+  useEffect(() => {
+    const state = s.listening && s.aiState === 'idle' ? 'listening' : s.aiState;
+    window.jarvisElectron?.setMiniState?.(state, s.theme);
+  }, [s.aiState, s.listening, s.theme]);
+
   const aiOnline = s.aiStatus?.ollama_running ?? s.aiStatus?.available;
   const aiDot = !s.connected ? 'off' : aiOnline ? 'on' : 'warn';
   const aiLabel = !s.connected ? 'Backend offline'
@@ -504,7 +526,7 @@ export default function App() {
       <header className="topbar">
         <div className="brand"><Logo />
           <div><div className="brand-name">J.A.R.V.I.S.</div>
-            <div className="brand-sub">AI DESKTOP ASSISTANT · v2.0.9 · ClickLytics</div></div>
+            <div className="brand-sub">AI DESKTOP ASSISTANT · v2.1.0 · ClickLytics</div></div>
         </div>
         <nav className="tabs">
           {(['overview', 'memory', 'activity'] as const).map((t) => (

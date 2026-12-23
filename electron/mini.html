@@ -1,0 +1,60 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>JARVIS Mini</title>
+<style>
+  html,body{margin:0;width:72px;height:72px;background:transparent;overflow:hidden;
+    font-family:system-ui,sans-serif;user-select:none;cursor:pointer}
+  #orb{position:absolute;inset:6px;border-radius:50%;
+    background:radial-gradient(circle at 38% 34%,#bffbff 0,#00f0ff 26%,#0077ff 58%,#03182e 100%);
+    box-shadow:0 0 18px rgba(0,240,255,.85),0 0 42px rgba(0,119,255,.45),
+      inset 0 0 14px rgba(255,255,255,.55);
+    animation:breathe 3.2s ease-in-out infinite}
+  #ring{position:absolute;inset:0;border-radius:50%;
+    border:2px solid rgba(0,240,255,.65);border-top-color:transparent;
+    animation:spin 7s linear infinite}
+  #label{position:absolute;left:0;right:0;bottom:1px;text-align:center;
+    font-size:8px;letter-spacing:.18em;color:#dff9ff;
+    text-shadow:0 1px 4px #000;font-weight:700}
+  body.crimson #orb{background:radial-gradient(circle at 38% 34%,#ffd7d7 0,#ff4567 30%,#a3001b 62%,#1a0208 100%);
+    box-shadow:0 0 18px rgba(255,69,103,.9),0 0 42px rgba(255,0,60,.45),inset 0 0 14px rgba(255,255,255,.5)}
+  body.crimson #ring{border-color:rgba(255,69,103,.7);border-top-color:transparent}
+  body.listening #orb{animation:pulse .8s ease-in-out infinite}
+  body.thinking #ring,body.task #ring{animation-duration:1.1s}
+  body.speaking #orb{animation:talk .45s ease-in-out infinite}
+  body.error #orb{filter:hue-rotate(120deg) saturate(2)}
+  @keyframes breathe{0%,100%{transform:scale(.94)}50%{transform:scale(1.02)}}
+  @keyframes pulse{0%,100%{transform:scale(.92)}50%{transform:scale(1.08)}}
+  @keyframes talk{0%,100%{transform:scale(.96,1.04)}50%{transform:scale(1.05,.94)}}
+  @keyframes spin{to{transform:rotate(360deg)}}
+</style></head>
+<body title="JARVIS — click: open · double-click: talk · right-click: menu · drag: move">
+  <div id="ring"></div><div id="orb"></div><div id="label">JARVIS</div>
+<script>
+  const api = window.jarvisElectron || {};
+  let down = null, dragged = false;
+  document.body.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    down = { x: e.screenX, y: e.screenY }; dragged = false;
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!down) return;
+    const dx = e.screenX - down.x, dy = e.screenY - down.y;
+    if (Math.abs(dx) + Math.abs(dy) > 4) {
+      dragged = true;
+      api.miniDrag?.(dx, dy);
+      down = { x: e.screenX, y: e.screenY };
+    }
+  });
+  window.addEventListener('mouseup', () => {
+    if (down && !dragged) api.miniClick?.();
+    down = null;
+  });
+  document.body.addEventListener('dblclick', (e) => {
+    e.preventDefault(); api.miniDoubleClick?.();
+  });
+  document.body.addEventListener('contextmenu', (e) => {
+    e.preventDefault(); api.miniContextMenu?.();
+  });
+  api.onMiniState?.((state, theme) => {
+    document.body.className = (theme === 'crimson' ? 'crimson ' : '') + (state || 'idle');
+  });
+</script></body></html>

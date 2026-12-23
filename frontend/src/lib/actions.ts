@@ -33,7 +33,7 @@ export function speak(text: string, queue = false, rateOverride?: number) {
   if (cfg.voice?.tts_enabled === false || cfg.tts_enabled === false) return;
   const clean = text.replace(/[*_`#>]/g, '').slice(0, 600);
   if (!clean.trim()) return;
-  const piperReady = S().voiceStatus?.piper?.downloaded && S().voiceStatus?.piper?.available;
+  const piperReady = (S().voiceStatus?.piper?.any_downloaded || S().voiceStatus?.piper?.downloaded) && S().voiceStatus?.piper?.available;
   if (piperReady) {
     if (!queue) { piperQueue = Promise.resolve(); try { piperAudio?.pause(); } catch { /* noop */ } }
     piperQueue = piperQueue.then(async () => {
@@ -65,8 +65,12 @@ function speakWindows(clean: string, queue = false, rateOverride?: number) {
   u.rate = rateOverride ?? Number(cfg.voice?.rate ?? cfg.voice_rate ?? 1.02);
   u.pitch = Number(cfg.voice?.pitch ?? cfg.voice_pitch ?? 0.9);
   const voices = speechSynthesis.getVoices();
-  const pref = voices.find((v) => /en[-_]GB/i.test(v.lang) && /male|george|ryan|daniel/i.test(v.name))
+  const urduText = /[\u0600-\u06FF]/.test(clean)
+    || ['ur', 'mix'].includes(String(cfg.general?.language || 'mix'));
+  const pref = (urduText && voices.find((v) => /^ur/i.test(v.lang)))
+    || voices.find((v) => /en[-_]GB/i.test(v.lang) && /male|george|ryan|daniel/i.test(v.name))
     || voices.find((v) => /^en/i.test(v.lang));
+  if (urduText && pref && /^ur/i.test(pref.lang)) u.lang = pref.lang;
   if (pref) u.voice = pref;
   u.onstart = () => { S().set({ aiState: 'speaking' }); logFirstSpoken(); };
   u.onend = u.onerror = () => { if (S().aiState === 'speaking') S().set({ aiState: S().listening ? 'listening' : 'idle' }); };
@@ -105,6 +109,8 @@ export function applyGeneralFromConfig(cfg: any) {
   if ('autostart' in g) el.setAutostart?.(!!g.autostart);
   el.setMinimizeToTray?.(g.minimize_to_tray !== false);
   el.setCloseToTray?.(g.close_to_tray !== false);
+  el.setMiniMode?.(g.mini_mode !== false);
+  el.setMiniAutoShow?.(g.mini_auto_show !== false);
   if ('always_on_top' in g) el.setAlwaysOnTop?.(!!g.always_on_top);
   if ('fullscreen' in g) el.setFullscreen?.(!!g.fullscreen);
 }
@@ -167,7 +173,10 @@ export async function sendCommand(raw: string, confirm = false): Promise<void> {
   // Deterministic commands (apps, media, time, weather…) keep the fast route.
   const deterministic = /^\//.test(text)
     || /^(?:jarvis[,\s]+)?(?:please[,\s]+)?(?:open|close|launch|play|pause|stop|resume|volume|mute|unmute|next|previous|lock|sleep|restart|shutdown|shut down|remember|remind|note|timer|search|google|email|send|message|whatsapp|text|call|phone|ring|read|check|watch|move|wiggle|shake|click|double[ -]?click|right[ -]?click|middle[ -]?click|tap|scroll|type|write|press|drag|select all|copy|paste|cut|undo|redo|page down|page up|what time|what'?s the time|what is the time|what'?s the date|what is the date|what day|what can you do|weather|how is my system|system status|battery|help|are you there|good (morning|afternoon|evening)|hello|hi\b|hey\b|setup|set up|schedule|arrange|book|research|draft|reply|seo|audit|keyword|explain|teach|lecture|stop task|what'?s on my screen|read this screen|show me|can you (move|control|click|type|scroll|drag|see|watch|play chess|teach|call|message|email|open))/i.test(text)
-    || /\b(what time is it|battery percentage|system status|move my mouse|control my (mouse|screen))\b/i.test(text);
+    || /\b(what time is it|battery percentage|system status|move my mouse|control my (mouse|screen))\b/i.test(text)
+    || /\b(kholo|band karo|chalao|bhejo|parho|likho|batao|lagao|ghumao|karo|samjhao|parhao|shukriya|salam)\b/i.test(text)
+    || /[\u0600-\u06FF]/.test(text)
+    || /^(execution mode|mini mode|mini logo|detail mein|browser search|take screenshot|screenshot|read clipboard|copy selected|minimize window|maximize window|snap window|brightness)/i.test(text);
   if (!confirm && !deterministic && S().connected) {
     try {
       const id = s.addMessage('jarvis', '…');
@@ -214,11 +223,16 @@ export async function sendCommand(raw: string, confirm = false): Promise<void> {
     s.addLog(res?.success === false ? 'warn' : 'info', `Command "${text}" → ${res?.action || 'ok'}`);
     if (res?.data?.weather) s.set({ weather: normalizeWeather(res.data.weather) });
     if (res?.data?.theme === 'crimson' || res?.data?.theme === 'jarvis') setThemeMode(res.data.theme);
+    if (typeof res?.data?.mini_mode === 'boolean') {
+      (window as any).jarvisElectron?.setMiniMode?.(res.data.mini_mode);
+      const c = S().config || {};
+      S().set({ config: { ...c, general: { ...(c.general || {}), mini_mode: res.data.mini_mode } } });
+    }
     s.set({ aiState: 'idle' });
     // Long replies (drafts, audits, blog posts): speak the opening only,
     // full text stays on screen / in the saved file.
     speak(reply.length > 450
-      ? reply.slice(0, 320).replace(/\s+\S*$/, '') + '. Full text is on screen, Sir.'
+      ? reply.slice(0, 220).replace(/\s+\S*$/, '') + '. Baqi screen par hai, Sir.'
       : reply);
   } catch (e: any) {
     // Plain questions: try streamed local AI chat before giving up.

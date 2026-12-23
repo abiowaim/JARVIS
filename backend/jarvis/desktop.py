@@ -620,6 +620,39 @@ class DesktopController:
                   f"confidence {hit[2]:.2f}")
         return x, y, hit[2]
 
+    def ocr_text(self) -> str:
+        """All OCR words currently on screen (verification / QR check)."""
+        try:
+            png, w, h = self.screenshot()
+        except RuntimeError:
+            return ""
+        data = self._ocr_data(png)
+        if not data:
+            return ""
+        words = [str(x).strip() for x in (data.get("text") or [])
+                 if str(x).strip()]
+        return " ".join(words)
+
+    def locate_all_text(self, text: str) -> list[tuple[int, int]]:
+        """Every OCR occurrence of ``text`` (multiple-chat detection)."""
+        try:
+            png, w, h = self.screenshot()
+        except RuntimeError:
+            return []
+        data = self._ocr_data(png)
+        if not data:
+            return []
+        target = _norm_word(text.split()[0]) if text.split() else ""
+        hits: list[tuple[int, int]] = []
+        rows = _ocr_rows(data)
+        for row in rows:
+            if target and _norm_word(row.get("text")) == target:
+                x, y = self._shot_to_screen(row["left"] + row["width"] / 2, row["top"] + row["height"] / 2, (w, h))
+                if all(abs(x - hx) > 40 or abs(y - hy) > 25
+                       for hx, hy in hits):
+                    hits.append((x, y))
+        return hits
+
     def locate(self, target_description: str,
                screenshot_png: Optional[bytes] = None,
                shot_size: Optional[tuple[int, int]] = None) -> Optional[dict]:

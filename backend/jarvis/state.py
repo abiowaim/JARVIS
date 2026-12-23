@@ -51,15 +51,19 @@ _OLD_DEFAULT_PROMPTS = {
 }
 
 
-def build_system_prompt(config: dict | None) -> str:
-    """User's custom prompt (if any) + capabilities block always appended,
-    so a saved/old prompt can never make JARVIS deny its own abilities."""
+def build_system_prompt(config: dict | None, detail: bool = False) -> str:
+    """User's custom prompt (if any) + capabilities + language/concise
+    rules always appended, so JARVIS never denies its abilities and
+    never yaps (v2.1.0 Urdu + concise)."""
+    from .i18n import language_prompt
     custom = str(((config or {}).get("ai") or {}).get("system_prompt") or "").strip()
     if not custom or custom in _OLD_DEFAULT_PROMPTS:
-        return DEFAULT_SYSTEM_PROMPT
-    if "NEVER say" in custom and "mouse" in custom:
-        return custom
-    return custom + "\n\n" + CAPABILITIES_PROMPT
+        base = DEFAULT_SYSTEM_PROMPT
+    elif "NEVER say" in custom and "mouse" in custom:
+        base = custom
+    else:
+        base = custom + "\n\n" + CAPABILITIES_PROMPT
+    return base + " " + language_prompt(config, detail=detail)
 
 
 DEFAULT_CONFIG: dict[str, Any] = {
@@ -76,10 +80,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "enabled": True,
         "wake_word": "Jarvis",
         "wake_word_enabled": True,
-        "stt_model": "base.en", "piper_voice": "en_GB-alan-medium",
+        "stt_model": "small", "piper_voice": "en_GB-alan-medium",
+        "urdu_voice": "ur_PK-fasih-medium",
         "tts_voice": "",
         "tts_model_path": "",
-        "language": "en",
+        "language": "auto",
     },
     "camera": {"enabled": False, "device_index": 0, "gestures_enabled": False},
     "appearance": {"theme": "dark", "theme_mode": "jarvis", "accent": "#00d4ff", "animations": True, "show_earth": False},
@@ -106,6 +111,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # wake-from-sleep (mic permission still required). Existing installs
     # keep their explicit choices — see ConfigStore.load migration.
     "general": {
+        "language": "mix",  # en | ur (Urdu script) | mix (Roman Urdu)
+        "reply_length": "concise",  # anti-yapper default (v2.1.0)
+        "execution_mode": True,  # cursor tasks without extra questions
+        "mini_mode": True,  # floating mini orb over other apps
+        "mini_auto_show": True,  # show mini when main window hidden
         "autostart": True,
         "minimize_to_tray": True,
         "close_to_tray": True,
@@ -160,6 +170,16 @@ class ConfigStore:
                     # ON. Other general defaults (tray/auto-listen) match
                     # previous behaviour or are permission-gated.
                     raw_general = raw.get("general") if isinstance(raw.get("general"), dict) else {}
+                    # v2.1.0 upgrade: user asked Urdu + concise + execution
+                    # mode. Old configs have no reply_length -> apply once.
+                    if "reply_length" not in raw_general:
+                        g = self.data.setdefault("general", {})
+                        g["language"] = "mix"
+                        g["reply_length"] = "concise"
+                        g["execution_mode"] = True
+                        g.setdefault("mini_mode", True)
+                        g.setdefault("mini_auto_show", True)
+                        self.save()
                     if "autostart" not in raw_general:
                         self.data.setdefault("general", {})["autostart"] = False
                     # v2.0.3 migration: English-only base.en is faster and more

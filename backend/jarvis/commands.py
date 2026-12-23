@@ -13,6 +13,10 @@ from . import platform_auto
 from .accounts import EmailService, normalize_phone, resolve_contact, whatsapp_url
 from .content import audit_markdown, fetch_and_audit, generate_content, save_content
 from .correction import correct_transcript, looks_like_command
+from .execution import ExecutionEngine
+from .i18n import (concise_reply, execution_mode, normalize_urdu_command,
+                   reply_language)
+from .i18n import t as tr
 from .state import build_system_prompt, telemetry
 
 WEBSITES = {
@@ -200,6 +204,8 @@ class CommandRouter:
         self.agent = agent
         self.screen = screen
         self.desktop = desktop
+        self.execution = (ExecutionEngine(desktop, hub, logger, config_store)
+                          if desktop is not None else None)
         # Drafts awaiting the user's confirmation (confidential rule):
         # key = normalised command text, value = draft payload.
         self._pending_drafts: dict[str, dict] = {}
@@ -299,8 +305,8 @@ class CommandRouter:
                     low in ("move mouse", "move my mouse"):
                 res = d.demo_move() if hasattr(d, "demo_move") else {"success": False}
                 if isinstance(res, dict) and res.get("success"):
-                    return {"reply": f"Certainly, {sir} — your mouse, under my control. "
-                                     "Tell me what to click, type or open next.",
+                    return {"reply": f"Mouse mere control mein hai, {sir}. "
+                                     "Task bolein — click, type, WhatsApp, kuch bhi.",
                             "success": True, "data": res}
                 return {"reply": (res.get("reason") if isinstance(res, dict) else None) or
                         f"I couldn't move the mouse, {sir}. Check Full control is on.",
@@ -495,19 +501,60 @@ class CommandRouter:
         low_unstripped = low  # "can you move my mouse?" is a capability ask
         low = re.sub(r"^(please|can you|could you|would you|kindly)[,\s]+", "", low).strip(" .!?")
         raw = re.sub(r"^(please|can you|could you|would you|kindly)[,\s]+", "", raw, flags=re.I).strip()
+        # Urdu / Roman Urdu -> canonical command (v2.1.0). Body text kept.
+        detail_requested = False
+        normalized = normalize_urdu_command(raw)
+        if normalized and normalized.lower() != raw.lower():
+            self.hub.publish("log", {"level": "info",
+                                     "message": f'Urdu samjha: "{raw}" -> "{normalized}"'})
+            raw = normalized
+            low = re.sub(r"^(jarvis|hey jarvis|ok jarvis)[,\s]+", "",
+                         raw.lower()).strip(" .!?")
+            low_unstripped = low
+        if raw.lower().startswith("detail:"):
+            detail_requested = True
+            raw = raw[7:].strip()
+            low = raw.lower().strip(" .!?")
         self.hub.publish("log", {"level": "info", "message": f"Command received: {raw[:200]}"})
+
+        # Language / reply-length / execution / mini toggles (v2.1.0)
+        m = re.match(r"set language (en|ur|mix)$", low)
+        if m:
+            self.config_store.update({"general": {"language": m.group(1)}})
+            cfg = self.config_store.get()
+            return self._result(tr(cfg, "language_set", sir), "language",
+                                data={"language": m.group(1)})
+        if low == "set reply length concise":
+            self.config_store.update({"general": {"reply_length": "concise"}})
+            return self._result(tr(cfg, "concise_on", sir), "reply_length")
+        if low in ("execution mode on", "execution mode off"):
+            on = low.endswith("on")
+            self.config_store.update({"general": {"execution_mode": on}})
+            return self._result(tr(cfg, "execution_on" if on else "execution_off", sir),
+                                "execution_mode", data={"execution_mode": on})
+        if low in ("mini mode on", "mini mode off", "mini logo on",
+                   "mini logo off", "show mini", "hide mini"):
+            on = not low.endswith("off") and low != "hide mini"
+            self.config_store.update({"general": {"mini_mode": on}})
+            reply = (f"Mini logo screen par rahega, {sir}." if on
+                     else f"Mini logo chupa diya, {sir}.")
+            return self._result(reply, "mini_mode", data={"mini_mode": on})
+        if low in ("thanks", "thank you", "shukriya"):
+            return self._result(f"Khushi hui, {sir}.", "thanks")
 
         # Greetings / presence
         if low in ("are you there", "you there", "hello", "hi", "hey", "good morning",
                    "good afternoon", "good evening", "jarvis"):
             if "there" in low:
-                return self._result(f"Always, {sir}. At your service.", "greeting")
-            return self._result(f"Good day, {sir}. How may I assist?", "greeting")
+                return self._result(tr(cfg, "always", sir), "greeting")
+            return self._result(tr(cfg, "greeting", sir), "greeting")
         if low in ("help", "what can you do", "commands", "show commands",
                    "what are your abilities", "what are your capabilities",
                    "what are your features", "how can you help",
                    "what can you do for me", "tell me what you can do"):
-            return self._result(HELP_TEXT, "help")
+            if detail_requested:
+                return self._result(HELP_TEXT, "help")
+            return self._result(tr(cfg, "help_short", sir), "help")
         # "Can you move my mouse / control my screen / teach...?" — answer
         # from real capabilities, never an LLM "as an AI I can't" refusal.
         cap = re.match(r"can you (move|control|click|type|scroll|drag|see|watch|"
@@ -653,6 +700,98 @@ class CommandRouter:
             if result["success"]:
                 return self._result(result["reply"], "screen", data=result)
             return self._result(result["reason"], "screen", success=False, data=result)
+        # ---- v2.1.0: Execution Mode cursor recipes ----------------------
+        if confirm and low in self._pending_drafts and \
+                self._pending_drafts[low].get("kind") == "whatsapp_cursor":
+            draft = self._pending_drafts.pop(low)
+            if not self.execution:
+                return self._result(tr(cfg, "desktop_off", sir),
+                                    "whatsapp_cursor_send", success=False)
+            result = await asyncio.to_thread(
+                self.execution.whatsapp_press_send, sir, draft["body"])
+            return self._result(result["reply"], result["action"],
+                                success=result["success"],
+                                data=result.get("data") or {})
+        exec_on = execution_mode(cfg)
+        desktop_ok = bool(cfg.get("privacy", {}).get("desktop_automation")
+                          or cfg.get("privacy", {}).get("full_control"))
+        if exec_on and self.execution and desktop_ok:
+            m = re.match(r"browser search (.+?)( and open first result)?$",
+                         raw, re.I)
+            if m:
+                result = await asyncio.to_thread(
+                    self.execution.browser_search, m.group(1).strip(),
+                    bool(m.group(2)), sir)
+                return self._result(result["reply"], result["action"],
+                                    success=result["success"],
+                                    data=result.get("data") or {})
+            m = re.match(r"type in (notepad|word)[:\s]+(.+)", raw, re.I)
+            if m:
+                save_m = re.search(r"\s+save as (.+)$", m.group(2), re.I)
+                text_body = (m.group(2)[:save_m.start()].strip()
+                             if save_m else m.group(2).strip())
+                result = await asyncio.to_thread(
+                    self.execution.type_in_app, m.group(1).lower(),
+                    text_body, save_m.group(1).strip() if save_m else "", sir)
+                return self._result(result["reply"], result["action"],
+                                    success=result["success"],
+                                    data=result.get("data") or {})
+            m = re.match(r"open file (.+)$", raw, re.I)
+            if m:
+                result = await asyncio.to_thread(
+                    self.execution.open_file, m.group(1).strip(), sir)
+                return self._result(result["reply"], result["action"],
+                                    success=result["success"],
+                                    data=result.get("data") or {})
+
+        # Screenshot / clipboard / window / brightness (v2.1.0 extras)
+        if low in ("take screenshot", "screenshot", "capture screen"):
+            if not self.desktop:
+                return self._result(tr(cfg, "desktop_off", sir),
+                                    "screenshot", success=False)
+            from pathlib import Path as _P
+            import time as _time
+            folder = _P.home() / "Pictures" / "JARVIS"
+            path = folder / f"screenshot-{int(_time.time())}.png"
+            res = await asyncio.to_thread(self.desktop.save_screenshot, path)
+            if res.get("success"):
+                platform_auto.open_external(path.as_uri(), cfg)
+                return self._result(
+                    tr(cfg, "screenshot_saved", sir, path=str(path)),
+                    "screenshot", data=res)
+            return self._result(res.get("reason") or "Screenshot fail.",
+                                "screenshot", success=False)
+        if low in ("read clipboard", "clipboard parho"):
+            text_clip = await asyncio.to_thread(platform_auto.read_clipboard)
+            if not text_clip.strip():
+                return self._result(tr(cfg, "clipboard_empty", sir), "clipboard")
+            return self._result(text_clip.strip()[:600], "clipboard",
+                                data={"clipboard": text_clip[:2000]})
+        if low in ("copy selected", "copy this", "copy karo"):
+            if self.desktop and desktop_ok:
+                await asyncio.to_thread(self.desktop.hotkey, "ctrl", "c")
+                return self._result(tr(cfg, "done", sir), "clipboard_copy")
+            return self._result(tr(cfg, "desktop_off", sir),
+                                "clipboard_copy", success=False)
+        m = re.match(r"(minimize|maximize) window$", low) or \
+            re.match(r"snap window (left|right)$", low)
+        if m:
+            if not (self.desktop and desktop_ok):
+                return self._result(tr(cfg, "desktop_off", sir), "window",
+                                    success=False)
+            key = {"minimize": "down", "maximize": "up"}.get(
+                m.group(1), m.group(1))
+            await asyncio.to_thread(self.desktop.hotkey, "win", key)
+            return self._result(tr(cfg, "done", sir), "window")
+        m = re.match(r"(?:set )?brightness(?: to)? (\d{1,3})%?$", low)
+        if m:
+            res = await asyncio.to_thread(
+                platform_auto.set_brightness, int(m.group(1)), cfg)
+            return self._result(
+                f"Brightness {m.group(1)}%, {sir}." if res["success"]
+                else res["reason"], "brightness",
+                success=res["success"], data=res)
+
         # ---- v2.0.8: confirmed drafts (email / WhatsApp) ----------------
         # Confirmation resends the same command with confirm=True; execute
         # the stored draft exactly as shown (never regenerate silently).
@@ -936,6 +1075,14 @@ class CommandRouter:
                     f"Opening Spotify search for '{query}', {sir} — tap the track to play it."
                     if res["success"] else res["reason"],
                     "play_spotify", success=res["success"], data={"url": url, **res})
+            if exec_on and self.execution and desktop_ok:
+                result = await asyncio.to_thread(
+                    self.execution.youtube_play, query, sir)
+                if result["success"]:
+                    return self._result(result["reply"], result["action"],
+                                        data=result.get("data") or {})
+                self.hub.publish("log", {"level": "warn", "message":
+                    "YouTube cursor click fail — direct video khol raha hoon"})
             url = await self._youtube_top_video(query)
             res = platform_auto.open_external(url, cfg)
             return self._result(
@@ -1161,6 +1308,22 @@ class CommandRouter:
         if m:
             target_raw, body = m.group(1), m.group(2).strip()
             contact = _resolve_target(target_raw)
+            # Execution Mode: cursor does it in WhatsApp itself — open
+            # chat, type, STOP before send, confirm, then press send.
+            # Contact/phone not required (chat found by name on screen).
+            if exec_on and self.execution and desktop_ok:
+                name = (contact or {}).get("name") or target_raw.strip()
+                phone = (contact or {}).get("phone") or ""
+                result = await asyncio.to_thread(
+                    self.execution.whatsapp_type_draft, name, body, sir, phone)
+                if result.get("needs_confirmation"):
+                    self._pending_drafts[low] = {
+                        "kind": "whatsapp_cursor", "name": name, "body": body}
+                return self._result(
+                    result["reply"], result["action"],
+                    success=result["success"],
+                    data=result.get("data") or {},
+                    needs_confirmation=bool(result.get("needs_confirmation")))
             if not contact:
                 return self._result(
                     f"I don't have '{target_raw.strip()}' in your contacts, {sir}. "
@@ -1294,6 +1457,40 @@ class CommandRouter:
                 f"I just need the exact step. {hint}", "desktop_guide",
                 success=False)
 
+        # Execution Mode generic task: LLM plans cursor steps (bounded,
+        # confidential actions excluded by prompt + engine guards).
+        if exec_on and self.execution and desktop_ok and re.search(
+                r"\b(karo|kar do|on screen|screen par|in chrome|"
+                r"in whatsapp|in notepad|using (the )?cursor|khud)\b", low):
+            status_p = await self.ollama.status()
+            if status_p["available"] and status_p.get("model_present"):
+                plan = await self.ollama.chat([
+                    {"role": "system", "content":
+                     "Plan desktop cursor steps as JSON array only. Actions: "
+                     "click_text{target}, type{text}, press{key}, "
+                     "hotkey{keys}, scroll{amount}, wait{seconds}, "
+                     "open_url{url}. Max 8 steps. Never passwords/OTP, "
+                     "never send messages/emails, never delete. "
+                     "Output ONLY the JSON array."},
+                    {"role": "user", "content": raw}],
+                    num_predict=300, temperature=0.1)
+                steps = None
+                if plan.get("success"):
+                    import json as _json
+                    text_plan = plan["reply"].strip()
+                    start_i, end_i = text_plan.find("["), text_plan.rfind("]")
+                    if start_i >= 0 and end_i > start_i:
+                        try:
+                            steps = _json.loads(text_plan[start_i:end_i + 1])
+                        except Exception:
+                            steps = None
+                if isinstance(steps, list) and steps:
+                    result = await asyncio.to_thread(
+                        self.execution.run_steps, steps, sir)
+                    return self._result(result["reply"], result["action"],
+                                        success=result["success"],
+                                        data=result.get("data") or {})
+
         # Garbled transcript that matched nothing: one fast LLM correction
         # pass; only apply if it maps to a known command intent.
         if not looks_like_command(raw):
@@ -1314,11 +1511,14 @@ class CommandRouter:
         # Unknown -> Ollama if available, else graceful message.
         status = await self.ollama.status()
         if status["available"] and status.get("model_present"):
-            system = build_system_prompt(cfg)
+            system = build_system_prompt(cfg, detail=detail_requested)
             result = await self.ollama.chat(
-                [{"role": "system", "content": system}, {"role": "user", "content": raw}])
+                [{"role": "system", "content": system}, {"role": "user", "content": raw}],
+                num_predict=500 if detail_requested else 80)
             if result["success"] and result["reply"]:
-                return self._result(result["reply"], "ai_chat", data={"model": status["default_model"]})
+                return self._result(
+                    concise_reply(result["reply"], cfg, detail=detail_requested),
+                    "ai_chat", data={"model": status["default_model"]})
             return self._result(result.get("error", "The AI model didn't respond, Sir."), "ai_chat", success=False)
         if status["available"]:
             return self._result(

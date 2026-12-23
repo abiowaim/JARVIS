@@ -27,6 +27,7 @@ APP_ALLOWLIST: dict[str, list[str]] = {
     "excel": ["EXCEL.EXE"],
     "discord": ["Discord.exe", "discord"],
     "steam": ["steam.exe", "steam"],
+    "whatsapp": ["WhatsApp.exe", "WhatsApp"],
 }
 
 VK_CODES = {
@@ -224,6 +225,82 @@ def power_action(action: str, config: dict | None = None) -> dict:
     except Exception as exc:  # noqa: BLE001
         return _fail(f"{action} failed: {exc}")
     return {"success": True, "action": action}
+
+
+def find_whatsapp_desktop() -> str | None:
+    """WhatsApp Desktop install path (Start Menu / App Paths / PATH /
+    Microsoft Store app folder), or None. User's WhatsApp is connected —
+    prefer the desktop app over WhatsApp Web (v2.1.0 hardening)."""
+    if not IS_WINDOWS:
+        return None
+    for app in discover_apps():
+        if app["name"].lower() in ("whatsapp", "whatsapp.exe"):
+            return app["path"]
+    local = os.environ.get("LOCALAPPDATA") or ""
+    candidates = [
+        Path(local) / "WhatsApp" / "WhatsApp.exe",
+        Path(local) / "Microsoft" / "WindowsApps" / "WhatsApp.exe",
+    ]
+    for cand in candidates:
+        if cand.exists():
+            return str(cand)
+    return shutil.which("WhatsApp.exe")
+
+
+def launch_whatsapp_desktop(config: dict | None = None) -> dict:
+    gated = _gate(config)
+    if gated:
+        return gated
+    target = find_whatsapp_desktop()
+    if not target:
+        return _fail("WhatsApp Desktop app not installed.")
+    try:
+        if target.lower().endswith(".lnk"):
+            os.startfile(target)  # type: ignore[attr-defined]
+        else:
+            subprocess.Popen([target], close_fds=True)
+    except Exception as exc:  # noqa: BLE001
+        return _fail(f"Could not launch WhatsApp Desktop: {exc}")
+    return {"success": True, "app": "whatsapp", "target": target}
+
+
+def set_brightness(percent: int, config: dict | None = None) -> dict:
+    percent = max(0, min(100, int(percent)))
+    gated = _gate(config)
+    if gated:
+        return gated
+    if not IS_WINDOWS:
+        return _fail("Brightness control is only available on Windows.")
+    try:
+        cmd = ("(Get-WmiObject -Namespace root/WMI "
+               "-Class WmiMonitorBrightnessMethods).WmiSetBrightness(1,"
+               f"{percent})")
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", cmd],
+            capture_output=True, text=True, timeout=20)
+        if proc.returncode != 0:
+            return _fail("Brightness change refused — external monitors "
+                         "often don't support it; laptop screen should.")
+    except Exception as exc:  # noqa: BLE001
+        return _fail(f"Brightness failed: {exc}")
+    return {"success": True, "brightness_percent": percent}
+
+
+def read_clipboard() -> str:
+    try:
+        import pyperclip  # type: ignore
+        return str(pyperclip.paste() or "")
+    except Exception:
+        pass
+    if IS_WINDOWS:
+        try:
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", "Get-Clipboard"],
+                capture_output=True, text=True, timeout=10)
+            return proc.stdout.strip()
+        except Exception:
+            return ""
+    return ""
 
 
 def open_external(url: str, config: dict | None = None) -> dict:

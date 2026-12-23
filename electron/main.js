@@ -11,6 +11,11 @@ const path = require('path');
 
 const isDev = !app.isPackaged;
 let mainWindow = null;
+let miniWindow = null;
+let miniMode = true;
+let miniAutoShow = true;
+let miniState = 'idle';
+let miniTheme = 'jarvis';
 let tray = null;
 let backend = null;
 let backendInfo = { port: 8765, token: '' };
@@ -38,7 +43,7 @@ if (!app.requestSingleInstanceLock()) {
 // Windows + tray behaviour ON. Existing installs keep explicit choices;
 // a missing autostart key in an old config means it was off — respect that.
 function readGeneralSettings() {
-  const defaults = { autostart: true, minimize_to_tray: true, close_to_tray: true };
+  const defaults = { autostart: true, minimize_to_tray: true, close_to_tray: true, mini_mode: true, mini_auto_show: true };
   try {
     const cfgPath = path.join(app.getPath('userData'), 'data', 'config.json');
     if (!fs.existsSync(cfgPath)) return defaults;
@@ -48,6 +53,8 @@ function readGeneralSettings() {
       autostart: 'autostart' in g ? !!g.autostart : false,
       minimize_to_tray: 'minimize_to_tray' in g ? !!g.minimize_to_tray : true,
       close_to_tray: 'close_to_tray' in g ? !!g.close_to_tray : true,
+      mini_mode: 'mini_mode' in g ? !!g.mini_mode : true,
+      mini_auto_show: 'mini_auto_show' in g ? !!g.mini_auto_show : true,
     };
   } catch { return defaults; }
 }
@@ -55,6 +62,8 @@ function applyGeneralSettings() {
   const g = readGeneralSettings();
   minimizeToTray = g.minimize_to_tray;
   closeToTray = g.close_to_tray;
+  miniMode = g.mini_mode;
+  miniAutoShow = g.mini_auto_show;
   try { app.setLoginItemSettings({ openAtLogin: g.autostart }); } catch { /* unsupported platform */ }
   return g;
 }
@@ -277,6 +286,9 @@ function createWindow() {
       mainWindow.hide();
     }
   });
+  // Mini orb appears when main window goes away (other tab/app in front).
+  mainWindow.on('hide', () => { if (miniAutoShow) updateMiniVisibility(); });
+  mainWindow.on('minimize', () => { if (miniAutoShow) updateMiniVisibility(); });
   mainWindow.on('closed', () => { mainWindow = null; });
 
   const devUrl = process.env.JARVIS_DEV_URL;
@@ -292,6 +304,68 @@ function createWindow() {
     } else {
       mainWindow.loadURL('data:text/html,<body style="background:#030B16;color:#E4F7FF;font-family:sans-serif;padding:40px"><h1>J.A.R.V.I.S.</h1><p>Frontend build missing (frontend/dist/index.html). Reinstall JARVIS.</p></body>');
     }
+  }
+}
+
+// Mini floating orb (v2.1.0): always-on-top 72px logo over other apps.
+// Click = open JARVIS, double-click = push-to-talk, right-click = menu,
+// drag = move (position remembered). focusable:false so it never steals
+// typing focus from the app underneath.
+function miniPositionPath() {
+  return path.join(app.getPath('userData'), 'mini-position.json');
+}
+function loadMiniPosition() {
+  try {
+    const pos = JSON.parse(fs.readFileSync(miniPositionPath(), 'utf-8'));
+    if (Number.isFinite(pos.x) && Number.isFinite(pos.y)) return pos;
+  } catch { /* first run */ }
+  const { screen } = require('electron');
+  const area = screen.getPrimaryDisplay().workArea;
+  return { x: area.x + area.width - 96, y: area.y + area.height - 120 };
+}
+function saveMiniPosition() {
+  if (!miniWindow) return;
+  try {
+    const [x, y] = miniWindow.getPosition();
+    fs.writeFileSync(miniPositionPath(), JSON.stringify({ x, y }));
+  } catch { /* non-fatal */ }
+}
+function showMainWindow() {
+  if (!mainWindow) { createWindow(); return; }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+function createMiniWindow() {
+  if (miniWindow) return miniWindow;
+  const pos = loadMiniPosition();
+  miniWindow = new BrowserWindow({
+    width: 72, height: 72, x: pos.x, y: pos.y,
+    frame: false, transparent: true, resizable: false, movable: true,
+    alwaysOnTop: true, skipTaskbar: true, focusable: false,
+    hasShadow: false, show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true, nodeIntegration: false, sandbox: true,
+    },
+  });
+  miniWindow.setAlwaysOnTop(true, 'screen-saver');
+  miniWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  miniWindow.loadFile(path.join(__dirname, 'mini.html'));
+  miniWindow.once('ready-to-show', () => {
+    if (miniMode) miniWindow.showInactive();
+    miniWindow.webContents.send('mini:state', miniState, miniTheme);
+  });
+  miniWindow.on('moved', saveMiniPosition);
+  miniWindow.on('closed', () => { miniWindow = null; });
+  return miniWindow;
+}
+function updateMiniVisibility() {
+  if (miniMode) {
+    createMiniWindow();
+    miniWindow?.showInactive();
+  } else {
+    miniWindow?.hide();
   }
 }
 
@@ -347,6 +421,42 @@ function registerIpc() {
   ipcMain.on('settings:set-autostart', (_e, v) => app.setLoginItemSettings({ openAtLogin: !!v }));
   ipcMain.on('settings:set-minimize-to-tray', (_e, v) => { minimizeToTray = !!v; });
   ipcMain.on('settings:set-close-to-tray', (_e, v) => { closeToTray = !!v; });
+  ipcMain.on('settings:set-mini-mode', (_e, v) => { miniMode = !!v; updateMiniVisibility(); });
+  ipcMain.on('settings:set-mini-auto-show', (_e, v) => { miniAutoShow = !!v; });
+  ipcMain.on('mini:set-state', (_e, state, theme) => {
+    miniState = state || 'idle';
+    if (theme) miniTheme = theme;
+    miniWindow?.webContents.send('mini:state', miniState, miniTheme);
+  });
+  ipcMain.on('mini:click', () => showMainWindow());
+  ipcMain.on('mini:double-click', () => {
+    showMainWindow();
+    mainWindow?.webContents.send('jarvis:push-to-talk');
+  });
+  ipcMain.on('mini:drag', (_e, dx, dy) => {
+    if (!miniWindow) return;
+    const [x, y] = miniWindow.getPosition();
+    miniWindow.setPosition(x + Math.round(dx), y + Math.round(dy));
+  });
+  ipcMain.on('mini:context-menu', () => {
+    const menu = Menu.buildFromTemplate([
+      { label: 'Open JARVIS', click: () => showMainWindow() },
+      { label: 'Push to talk', click: () => {
+          showMainWindow();
+          mainWindow?.webContents.send('jarvis:push-to-talk');
+        } },
+      { label: 'Mute mic', click: () =>
+          mainWindow?.webContents.send('jarvis:mini-mute-mic') },
+      { type: 'separator' },
+      { label: 'Hide mini logo', click: () => {
+          miniMode = false;
+          miniWindow?.hide();
+          mainWindow?.webContents.send('jarvis:mini-mode-changed', false);
+        } },
+      { label: 'Quit JARVIS', click: () => { quitting = true; app.quit(); } },
+    ]);
+    menu.popup({ window: miniWindow || undefined });
+  });
 }
 
 app.whenReady().then(async () => {
@@ -375,6 +485,7 @@ app.whenReady().then(async () => {
   powerMonitor.on('unlock-screen', onResume);
   createWindow();
   createTray();
+  if (miniMode) createMiniWindow();
   const ok = globalShortcut.register('Control+Shift+J', () => {
     if (!mainWindow) return;
     mainWindow.show();
