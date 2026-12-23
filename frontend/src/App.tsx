@@ -55,11 +55,13 @@ const QUICK_ACTIONS: Array<{ label: string; icon: any; command?: string; fill?: 
   { label: 'SEO Audit', icon: SearchCheck, fill: 'SEO audit hajverycollege.com' },
   { label: 'Screen', icon: Monitor, command: "what's on my screen" },
   { label: 'Meeting', icon: CalendarClock, fill: 'setup meeting with Ahmed tomorrow at 5pm about admissions' },
+  { label: 'Gmail', icon: Mail, command: 'go to gmail by cursor' },
+  { label: 'Image', icon: Monitor, fill: 'tasveer banao ek khoobsurat pahar aur jheel' },
 ];
 const URDU_LABELS: Record<string, string> = {
   Lecture: 'Lecture parhao', Chess: 'Chess khelo', Email: 'Email parho',
   WhatsApp: 'WhatsApp parho', 'SEO Audit': 'SEO check', Screen: 'Screen dekho',
-  Meeting: 'Meeting lagao',
+  Meeting: 'Meeting lagao', Gmail: 'Gmail kholo', Image: 'Tasveer banao',
 };
 function QuickChips() {
   const lang = useStore((s) => s.config?.general?.language || 'mix');

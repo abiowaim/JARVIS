@@ -244,6 +244,141 @@ class ExecutionEngine:
 
         return self._run("whatsapp_send", flow, sir)
 
+    # -- WhatsApp CALL via cursor (confirm before calling) -----------------
+    def whatsapp_call(self, name: str, video: bool = False,
+                      sir: str = "Sir", phone: str = "") -> dict:
+        cfg = self._cfg()
+
+        def flow():
+            self.progress(t(cfg, "executing", sir), speak=True)
+            self._step("WhatsApp khol raha hoon",
+                       lambda: {"success": True,
+                                "surface": self._whatsapp_open(cfg)})
+            self._sleep(4.0)
+            if self._whatsapp_qr_visible():
+                raise StepFail("WhatsApp login",
+                               "QR code screen par hai — phone se scan "
+                               "karein, phir dobara bolein")
+            search = self.desktop.click_target("Search")
+            if search.get("success"):
+                self._step("Chat dhoond raha hoon",
+                           lambda: self.desktop.type_text(name))
+                self._sleep(1.5)
+            hit = self.desktop.click_target(name)
+            if not hit.get("success"):
+                if phone:
+                    self._step("Chat direct khol raha hoon (wa.me fallback)",
+                               lambda: platform_auto.open_external(
+                                   whatsapp_url(phone), cfg))
+                    self._sleep(4.0)
+                else:
+                    raise StepFail(f"{name} ki chat kholna",
+                                   f"'{name}' chat list mein nahi mila")
+            self._sleep(0.9)
+            label = "Video call" if video else "Voice call"
+            found = None
+            if hasattr(self.desktop, "locate"):
+                found = self.desktop.locate(label) or \
+                    self.desktop.locate("Call")
+            if not found:
+                raise StepFail(
+                    "Call button dhoondna",
+                    f"{name} ki chat khul gayi lekin {label} button OCR "
+                    "se nahi mila — screen par dekh kar bataein kahan hai")
+            self.progress(f"{label} button mil gaya — call se pehle "
+                          "confirmation chahiye")
+            return {"reply": f"{name} ko WhatsApp "
+                             f"{'video ' if video else ''}call karun, {sir}?",
+                    "success": False, "action": "whatsapp_call_confirm",
+                    "needs_confirmation": True,
+                    "data": {"to": name, "video": video,
+                             "x": found["x"], "y": found["y"]}}
+
+        return self._run("whatsapp_call", flow, sir)
+
+    def whatsapp_press_call(self, x: float, y: float, name: str = "",
+                            sir: str = "Sir") -> dict:
+        cfg = self._cfg()
+
+        def flow():
+            self._step("Call button dabaa raha hoon",
+                       lambda: self.desktop.click(x, y))
+            self._sleep(2.0)
+            return {"reply": f"{name} ko call mil rahi hai, {sir}."
+                             if name else f"Call mil rahi hai, {sir}.",
+                    "success": True, "action": "whatsapp_call", "data": {}}
+
+        return self._run("whatsapp_press_call", flow, sir)
+
+    # -- Go to any site/app BY CURSOR + verify (Gmail example) -------------
+    _VERIFY_WORDS = {
+        "gmail": ("inbox", "compose", "primary"),
+        "youtube": ("search", "home", "subscriptions"),
+        "whatsapp": ("chats", "search", "type a message"),
+        "facebook": ("home", "watch", "marketplace"),
+        "github": ("repositories", "pull requests", "issues"),
+    }
+
+    def go_to(self, target: str, url: str = "", sir: str = "Sir") -> dict:
+        cfg = self._cfg()
+        name = target.strip().lower()
+
+        def flow():
+            self.progress(t(cfg, "executing", sir), speak=True)
+            if url:
+                # Open browser, click address bar (Ctrl+L), type, Enter —
+                # visible cursor work, not a silent background open.
+                launched = platform_auto.launch_app("chrome", cfg)
+                if not launched.get("success"):
+                    launched = platform_auto.launch_app("edge", cfg)
+                if not launched.get("success"):
+                    self._step("Browser khol raha hoon",
+                               lambda: platform_auto.open_url(url, cfg))
+                else:
+                    self._sleep(2.5)
+                    size = self.desktop.screen_size()
+                    if size:
+                        self._step("Address bar par click",
+                                   lambda: self.desktop.click(
+                                       int(size[0] * 0.4), int(size[1] * 0.045)))
+                    self._step("Address bar select",
+                               lambda: self.desktop.hotkey("ctrl", "l"))
+                    self._step(f"{url} likh raha hoon",
+                               lambda: self.desktop.type_text(url))
+                    self._step("Enter dabaa raha hoon",
+                               lambda: self.desktop.press("enter"))
+                self._sleep(4.0)
+            else:
+                self._step(f"{target} khol raha hoon",
+                           lambda: platform_auto.launch_app(name, cfg))
+                self._sleep(2.5)
+            # Screenshot + OCR verify we actually arrived.
+            verified, seen = False, ""
+            try:
+                seen = self.desktop.ocr_text().lower()
+                words = self._VERIFY_WORDS.get(name, (name,))
+                verified = any(w in seen for w in words)
+            except Exception:  # noqa: BLE001
+                verified = False
+            self.progress(f"{target} khul gaya, screen par verify ho gaya"
+                          if verified else
+                          f"{target} khola, OCR verify nahi ho saka")
+            if name == "gmail" and any(k in seen for k in
+                                       ("sign in", "choose an account")):
+                return {"reply": f"Gmail khul gaya, {sir} — sign-in screen "
+                                 "hai. Password aap khud likhein, main kabhi "
+                                 "nahi likhta.", "success": True,
+                        "action": "go_to_cursor",
+                        "data": {"target": target, "verified": verified,
+                                 "login_needed": True}}
+            return {"reply": f"{target} khol diya, {sir}."
+                             + ("" if verified else
+                                " Screen dekh kar confirm kar lein."),
+                    "success": True, "action": "go_to_cursor",
+                    "data": {"target": target, "verified": verified}}
+
+        return self._run("go_to", flow, sir)
+
     # -- Browser search + click first result --------------------------------
     def browser_search(self, query: str, open_first: bool = False,
                        sir: str = "Sir") -> dict:

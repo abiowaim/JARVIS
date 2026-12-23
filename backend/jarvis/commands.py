@@ -13,7 +13,9 @@ from . import platform_auto
 from .accounts import EmailService, normalize_phone, resolve_contact, whatsapp_url
 from .content import audit_markdown, fetch_and_audit, generate_content, save_content
 from .correction import correct_transcript, looks_like_command
+from .cloud import cloud_chat, provider as cloud_provider
 from .execution import ExecutionEngine
+from .images import ImageService
 from .i18n import (concise_reply, execution_mode, normalize_urdu_command,
                    reply_language)
 from .i18n import t as tr
@@ -206,6 +208,7 @@ class CommandRouter:
         self.desktop = desktop
         self.execution = (ExecutionEngine(desktop, hub, logger, config_store)
                           if desktop is not None else None)
+        self.images = ImageService(config_store, hub, logger)
         # Drafts awaiting the user's confirmation (confidential rule):
         # key = normalised command text, value = draft payload.
         self._pending_drafts: dict[str, dict] = {}
@@ -480,6 +483,83 @@ class CommandRouter:
                              "Check Full control is on and try again.",
                     "success": False}
 
+    async def _brain_chat(self, cfg, messages, num_predict=300):
+        """Free local brain by default; optional cloud only if the user
+        explicitly enabled it in Advanced settings. Falls back to local."""
+        if cloud_provider(cfg) != "local":
+            cloud = await cloud_chat(cfg, messages, num_predict=num_predict)
+            if cloud.get("success"):
+                return cloud
+            self.hub.publish("log", {"level": "warn",
+                                     "message": cloud.get("reason", "")})
+        status = await self.ollama.status()
+        if status["available"] and status.get("model_present"):
+            return await self.ollama.chat(messages, num_predict=num_predict,
+                                          temperature=0.1)
+        return {"success": False, "reply": ""}
+
+    async def _general_agent(self, raw: str, cfg, sir: str):
+        import json as _json
+        history = []
+        for step_no in range(1, 13):
+            if self.desktop is not None and hasattr(self.desktop, "stopped") \
+                    and self.desktop.stopped():
+                return self._result(tr(cfg, "stopped", sir), "execution",
+                                    success=False)
+            screen_text = ""
+            try:
+                screen_text = await asyncio.to_thread(self.desktop.ocr_text)
+            except Exception:  # noqa: BLE001
+                screen_text = ""
+            context = ""
+            if self.screen is not None:
+                context = (self.screen.context().get("text") or "")[:800]
+            plan = await self._brain_chat(cfg, [
+                {"role": "system", "content":
+                 "You control a Windows PC by cursor. Reply ONLY one JSON "
+                 "object: {\"action\": \"click_text|type|press|hotkey|scroll|"
+                 "wait|open_url|read_screen|done\", ...}. click_text{target}, "
+                 "type{text}, press{key}, hotkey{keys}, scroll{amount}, "
+                 "wait{seconds}, open_url{url}, done{summary}. "
+                 "NEVER passwords/OTP/payment, NEVER send message/email "
+                 "(stop and use done asking confirmation), NEVER delete. "
+                 "One small step at a time based on screen text."},
+                {"role": "user", "content":
+                 f"Task: {raw}\nSteps done: {history}\n"
+                 f"Screen text now: {screen_text[:1500]}\n"
+                 f"Recent screen context: {context}"}], num_predict=200)
+            if not plan.get("success"):
+                return None  # brain offline: fall through to normal chat
+            text_plan = plan["reply"].strip()
+            start_i, end_i = text_plan.find("{"), text_plan.rfind("}")
+            if start_i < 0 or end_i <= start_i:
+                return None
+            try:
+                step = _json.loads(text_plan[start_i:end_i + 1])
+            except Exception:  # noqa: BLE001
+                return None
+            action = str(step.get("action") or "")
+            if action == "done":
+                summary = str(step.get("summary") or tr(cfg, "done", sir))
+                return self._result(concise_reply(summary, cfg), "execution",
+                                    data={"steps": history})
+            if action == "read_screen":
+                history.append("read_screen")
+                continue
+            result = await asyncio.to_thread(
+                self.execution.run_steps, [step], sir)
+            history.append(action)
+            if not result["success"]:
+                return self._result(result["reply"], "execution",
+                                    success=False,
+                                    data={"steps": history,
+                                          **(result.get("data") or {})})
+            await asyncio.sleep(0.6)
+        return self._result(
+            f"12 steps ho gaye, {sir} — task lamba hai. 'Stop task' ya "
+            "agle step ki hidayat dein.", "execution", success=False,
+            data={"steps": history})
+
     async def handle(self, text: str, confirm: bool = False) -> dict:
         raw = (text or "").strip()
         cfg = self.config_store.get()
@@ -743,6 +823,115 @@ class CommandRouter:
                 return self._result(result["reply"], result["action"],
                                     success=result["success"],
                                     data=result.get("data") or {})
+
+        # Go to site/app BY CURSOR + verify ("go to Gmail by using mouse")
+        m = re.match(r"(?:go to|open|visit) (.+?)(?: by (?:using )?"
+                     r"(?:the )?(?:mouse|cursor)| with (?:the )?(?:mouse|cursor)"
+                     r"| cursor se| mouse se)$", low) or \
+            (re.match(r"go to (.+?) by cursor$", low))
+        if m and exec_on and self.execution and desktop_ok:
+            target = m.group(1).strip()
+            url = resolve_open_url(target) or (
+                f"https://www.{target.replace(' ', '')}.com"
+                if " " not in target else "")
+            result = await asyncio.to_thread(
+                self.execution.go_to, target, url, sir)
+            return self._result(result["reply"], result["action"],
+                                success=result["success"],
+                                data=result.get("data") or {})
+        if low in ("screen watch on", "screen watch off"):
+            on = low.endswith("on")
+            self.config_store.update({"screen": {"watch_enabled": on}})
+            if self.screen:
+                if on:
+                    self.screen.start_watch()
+                else:
+                    self.screen.stop_watch()
+            return self._result(
+                f"Screen Watch {'ON' if on else 'OFF'}, {sir} — "
+                "sab local hai, screen kahin nahi jati.", "screen_watch",
+                data={"watch_enabled": on})
+
+        # WhatsApp CALL via cursor (confirm before calling)
+        if confirm and low in self._pending_drafts and \
+                self._pending_drafts[low].get("kind") == "whatsapp_call":
+            draft = self._pending_drafts.pop(low)
+            result = await asyncio.to_thread(
+                self.execution.whatsapp_press_call,
+                draft["x"], draft["y"], draft["name"], sir)
+            return self._result(result["reply"], result["action"],
+                                success=result["success"],
+                                data=result.get("data") or {})
+        m = re.match(r"whatsapp (video )?call (.+)$", raw, re.I)
+        if m and exec_on and self.execution and desktop_ok:
+            name = m.group(2).strip()
+            contact = resolve_contact(cfg, name)
+            result = await asyncio.to_thread(
+                self.execution.whatsapp_call, name, bool(m.group(1)), sir,
+                (contact or {}).get("phone") or "")
+            if result.get("needs_confirmation"):
+                self._pending_drafts[low] = {
+                    "kind": "whatsapp_call", "name": name,
+                    "x": result["data"]["x"], "y": result["data"]["y"]}
+            return self._result(
+                result["reply"], result["action"],
+                success=result["success"], data=result.get("data") or {},
+                needs_confirmation=bool(result.get("needs_confirmation")))
+
+        # Free local image generation / editing (no API key, no credits)
+        if low == "generate video" or low.startswith("generate video "):
+            return self._result(
+                f"Video generation abhi nahi hai, {sir} — woh cloud service "
+                "mangti hai aur aap ne free rakha hai. Tasveer (image) "
+                "local free ban sakti hai: 'tasveer banao ...' bolein.",
+                "video_generate", success=False)
+        if low == "download image model":
+            if not confirm:
+                return self._result(
+                    f"Free image model download karun, {sir}? ~2.5GB, ek "
+                    "dafa, koi API key/credit nahi. CPU par tasveer "
+                    "1-3 minute legi. Confirm karein.",
+                    "image_download", success=False,
+                    needs_confirmation=True)
+            result = await asyncio.to_thread(self.images.download_model)
+            return self._result(
+                f"Image model ready, {sir}. 'Tasveer banao ...' bolein."
+                if result["success"] else result["reason"],
+                "image_download", success=result["success"], data=result)
+        m = re.match(r"generate image (.+)$", raw, re.I)
+        if m:
+            result = await asyncio.to_thread(
+                self.images.generate, m.group(1).strip())
+            if result["success"]:
+                platform_auto.open_external(
+                    __import__("pathlib").Path(result["path"]).as_uri(), cfg)
+                return self._result(
+                    f"Tasveer tayyar, {sir}: {result['path']}",
+                    "image_generate", data=result)
+            return self._result(result["reason"], "image_generate",
+                                success=False, data=result,
+                                needs_confirmation=bool(
+                                    result.get("needs_download")))
+        m = re.match(r"edit image (.+)$", raw, re.I)
+        if m:
+            instruction = m.group(1).strip()
+            basic = re.search(
+                r"\b(grayscale|black and white|blur|sharpen|sepia|vintage|"
+                r"crop|rotate|flip|watermark|caption)\b", instruction, re.I)
+            if basic:
+                action = basic.group(1).lower()
+                result = await asyncio.to_thread(
+                    self.images.basic_edit, action, None, instruction)
+            else:
+                result = await asyncio.to_thread(
+                    self.images.ai_edit, instruction)
+            if result["success"]:
+                platform_auto.open_external(
+                    __import__("pathlib").Path(result["path"]).as_uri(), cfg)
+                return self._result(f"Edit ho gaya, {sir}: {result['path']}",
+                                    "image_edit", data=result)
+            return self._result(result["reason"], "image_edit",
+                                success=False, data=result)
 
         # Screenshot / clipboard / window / brightness (v2.1.0 extras)
         if low in ("take screenshot", "screenshot", "capture screen"):
@@ -1457,39 +1646,17 @@ class CommandRouter:
                 f"I just need the exact step. {hint}", "desktop_guide",
                 success=False)
 
-        # Execution Mode generic task: LLM plans cursor steps (bounded,
-        # confidential actions excluded by prompt + engine guards).
+        # General execution agent: observe screen (OCR context) -> plan
+        # ONE step with the brain (local free model; optional cloud only
+        # if user enabled it) -> execute -> re-observe. Only hard limits:
+        # confidential confirm, passwords/OTP/payment never, stop anytime.
         if exec_on and self.execution and desktop_ok and re.search(
                 r"\b(karo|kar do|on screen|screen par|in chrome|"
-                r"in whatsapp|in notepad|using (the )?cursor|khud)\b", low):
-            status_p = await self.ollama.status()
-            if status_p["available"] and status_p.get("model_present"):
-                plan = await self.ollama.chat([
-                    {"role": "system", "content":
-                     "Plan desktop cursor steps as JSON array only. Actions: "
-                     "click_text{target}, type{text}, press{key}, "
-                     "hotkey{keys}, scroll{amount}, wait{seconds}, "
-                     "open_url{url}. Max 8 steps. Never passwords/OTP, "
-                     "never send messages/emails, never delete. "
-                     "Output ONLY the JSON array."},
-                    {"role": "user", "content": raw}],
-                    num_predict=300, temperature=0.1)
-                steps = None
-                if plan.get("success"):
-                    import json as _json
-                    text_plan = plan["reply"].strip()
-                    start_i, end_i = text_plan.find("["), text_plan.rfind("]")
-                    if start_i >= 0 and end_i > start_i:
-                        try:
-                            steps = _json.loads(text_plan[start_i:end_i + 1])
-                        except Exception:
-                            steps = None
-                if isinstance(steps, list) and steps:
-                    result = await asyncio.to_thread(
-                        self.execution.run_steps, steps, sir)
-                    return self._result(result["reply"], result["action"],
-                                        success=result["success"],
-                                        data=result.get("data") or {})
+                r"in whatsapp|in notepad|in gmail|using (the )?cursor|"
+                r"khud|do it|perform)\b", low):
+            result = await self._general_agent(raw, cfg, sir)
+            if result is not None:
+                return result
 
         # Garbled transcript that matched nothing: one fast LLM correction
         # pass; only apply if it maps to a known command intent.
@@ -1510,10 +1677,12 @@ class CommandRouter:
 
         # Unknown -> Ollama if available, else graceful message.
         status = await self.ollama.status()
-        if status["available"] and status.get("model_present"):
+        if (status["available"] and status.get("model_present")) or \
+                cloud_provider(cfg) != "local":
             system = build_system_prompt(cfg, detail=detail_requested)
-            result = await self.ollama.chat(
-                [{"role": "system", "content": system}, {"role": "user", "content": raw}],
+            result = await self._brain_chat(
+                cfg, [{"role": "system", "content": system},
+                      {"role": "user", "content": raw}],
                 num_predict=500 if detail_requested else 80)
             if result["success"] and result["reply"]:
                 return self._result(

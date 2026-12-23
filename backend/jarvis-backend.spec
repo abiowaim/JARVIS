@@ -129,6 +129,21 @@ for _pkg in ("pyautogui", "pymsgbox", "pytweening", "pygetwindow", "pyrect",
 
 # Optional packages: bundle their data files (models, .tflite graphs, DLLs)
 # only when present. Guarded so packaging succeeds without them.
+for _pkg in ("diffusers", "transformers", "accelerate", "safetensors",
+             "edge_tts", "torch"):
+    try:
+        binaries += collect_dynamic_libs(_pkg)
+    except Exception:
+        pass
+    try:
+        datas += collect_data_files(_pkg)
+    except Exception:
+        pass
+    try:
+        hiddenimports += collect_submodules(_pkg)
+    except Exception:
+        pass
+
 for _pkg in ("mediapipe", "cv2", "openwakeword", "piper", "numpy"):
     try:
         datas += collect_data_files(_pkg)
@@ -136,6 +151,9 @@ for _pkg in ("mediapipe", "cv2", "openwakeword", "piper", "numpy"):
         pass  # optional dependency not installed -> feature degrades at runtime
 
 # Bundle any small static assets shipped beside the backend code, if present.
+_tess = os.path.join(SPEC_DIR, "assets", "tesseract")
+if os.path.isdir(_tess):
+    datas.append((_tess, "tesseract"))
 for _name in ("assets", "static", "models"):
     _path = os.path.join(SPEC_DIR, _name)
     if os.path.isdir(_path):

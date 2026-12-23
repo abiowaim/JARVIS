@@ -43,8 +43,19 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
+          # Free local image generation: torch CPU wheel (no CUDA bloat)
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install -r backend/requirements.txt pyinstaller
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Bundle Tesseract OCR binary so screen reading works out of
+          # the box (Apache-2.0; size is not a concern per user).
+          choco install tesseract -y --no-progress
+          New-Item -ItemType Directory -Force backend/assets/tesseract | Out-Null
+          Copy-Item "C:\Program Files\Tesseract-OCR\*" backend/assets/tesseract -Recurse -Force
+          if (-not (Test-Path "backend/assets/tesseract/tesseract.exe")) {
+            Write-Warning "Tesseract bundle missing - OCR will degrade to vision"
+          }
 
       - name: Build backend (PyInstaller onedir -> backend-dist/JARVIS-Backend)
         shell: pwsh

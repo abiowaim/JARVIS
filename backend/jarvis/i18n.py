@@ -91,12 +91,13 @@ _STRINGS = {
         "ur": "ٹھیک ہے {sir}، اب مختصر جواب دوں گا۔"},
     "help_short": {
         "en": ("mouse/screen control, Execution Mode cursor tasks, WhatsApp, "
-               "email, Lecture, chess, meeting, alarm, SEO audit, blog post "
+               "email/Gmail, WhatsApp call, Lecture, chess, meeting, alarm, "
                "content, crimson mode, mini logo — all of it, {sir}. "
                "Confidential things I ask first."),
         "mix": ("mouse/screen control, Execution Mode cursor tasks, WhatsApp, "
-                "email, Lecture, chess, meeting, alarm, SEO audit, blog post "
-                "content, crimson mode, mini logo — sab kar sakta hoon, {sir}. "
+                "email/Gmail, WhatsApp call, Lecture, chess, meeting, alarm, "
+                "SEO audit, blog post, tasveer banao (free local), crimson mode, "
+                "mini logo — sab kar sakta hoon, {sir}. "
                 "Confidential cheez pehle poochunga."),
         "ur": ("ماؤس، اسکرین، ایپس، واٹس ایپ، ای میل، لیکچر، شطرنج، میٹنگ، "
                "الارم، ایس ای او، مواد — سب کر سکتا ہوں، {sir}۔ "
@@ -200,6 +201,34 @@ def normalize_urdu_command(raw: str) -> str | None:
     m = re.match(r"(?:detail mein batao|tafseel se batao|detail batao)[:\s]+(.+)", low)
     if m:
         return "detail: " + m.group(1)
+
+    # --- WhatsApp call / Gmail / image / write anywhere ---
+    m = re.match(r"(.+?) ko whatsapp (video )?call karo$", text, re.I)
+    if m:
+        kind = "video " if m.group(2) else ""
+        return f"whatsapp {kind}call {m.group(1).strip()}"
+    if re.match(r"(meri )?gmail (check karo|parho|dikhao)$", low) or \
+            low in ("gmail check karo", "meri emails parho"):
+        return "read my emails"
+    if re.match(r"gmail (kholo|par jao|mein jao)( cursor se| mouse se)?$", low):
+        return "go to gmail by cursor"
+    m = re.match(r"(?:tasveer|image|photo|picture) banao[:\s]+(.+)", text, re.I)
+    if m:
+        return f"generate image {m.group(1).strip()}"
+    m = re.match(r"(?:is tasveer|tasveer|image) ko edit karo[:\s]+(.+)", text, re.I)
+    if m:
+        return f"edit image {m.group(1).strip()}"
+    if re.match(r"(video banao|video generate karo)", low):
+        return "generate video"
+    if low in ("image model download karo", "tasveer model download karo"):
+        return "download image model"
+    m = re.match(r"yeh likho[:\s]+(.+)", text, re.I)
+    if m:
+        return f"type {m.group(1).strip()}"
+    if re.match(r"screen watch (on|chalao)$", low):
+        return "screen watch on"
+    if re.match(r"screen watch (off|band karo)$", low):
+        return "screen watch off"
 
     # --- WhatsApp message: "Ahmed ko WhatsApp par message likho ke ..." ---
     m = re.match(r"(.+?) ko whatsapp (?:par|pe|per) (?:message )?"

@@ -110,6 +110,10 @@ export const api = {
   visionStatus: () => request('/api/vision/status', {}, 8000),
   downloadPiper: (voice?: string) => request('/api/voice/download-piper', { method: 'POST', body: JSON.stringify({ voice: voice || null }) }, 900000),
   agentStop: () => request('/api/agent/stop', { method: 'POST', body: '{}' }, 10000),
+  cloudKey: (provider: string, key: string) =>
+    request('/api/ai/cloud-key', { method: 'POST', body: JSON.stringify({ provider, key }) }),
+  imageStatus: () => request('/api/image/status'),
+  downloadImageModel: () => request('/api/image/download-model', { method: 'POST', body: '{}' }, 1800000),
   screenWatch: (on: boolean) =>
     request('/api/screen/watch', { method: 'POST', body: JSON.stringify({ text: on ? 'on' : 'off' }) }, 10000),
   lectureGenerate: (topic: string) =>

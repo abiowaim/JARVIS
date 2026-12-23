@@ -18,6 +18,10 @@ class ScreenService:
         self._watch_thread: threading.Thread | None = None
         self._watch_stop = threading.Event()
         self._last_hash = ""
+        # Continuous context (v2.1.0): latest OCR + when, so JARVIS
+        # understands what the user is working on. Local-only, in RAM.
+        self.context_text = ""
+        self.context_at = 0.0
 
     def _cfg(self) -> dict:
         return self.config_store.get().get("screen", {})
@@ -44,6 +48,12 @@ class ScreenService:
             return pytesseract.image_to_string(Image.open(io.BytesIO(png))).strip()
         except Exception:
             return ""
+
+    def context(self) -> dict:
+        return {"text": self.context_text[:2000],
+                "age_seconds": (time.time() - self.context_at)
+                if self.context_at else None,
+                "watching": self.enabled()}
 
     async def describe(self, question: str = "") -> dict:
         png = self.capture_png()
@@ -104,7 +114,11 @@ class ScreenService:
                 digest = hashlib.md5(png[::997]).hexdigest()  # cheap change check
                 if digest != self._last_hash:
                     self._last_hash = digest
-                    ocr = self.ocr_text(png).lower()
+                    raw_ocr = self.ocr_text(png)
+                    if raw_ocr:
+                        self.context_text = raw_ocr
+                        self.context_at = time.time()
+                    ocr = raw_ocr.lower()
                     hits = [k for k in keywords if k in ocr]
                     if hits:
                         self.hub.publish("log", {

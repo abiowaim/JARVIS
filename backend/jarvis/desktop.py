@@ -571,6 +571,9 @@ class DesktopController:
         try:
             import pytesseract  # noqa: PLC0415
             from PIL import Image  # noqa: PLC0415
+            bundled = find_tesseract()
+            if bundled:
+                pytesseract.pytesseract.tesseract_cmd = bundled
             output = getattr(pytesseract, "Output", None)
             dict_type = getattr(output, "DICT", "dict")
             return pytesseract.image_to_data(
@@ -994,6 +997,28 @@ class DesktopController:
 # --------------------------------------------------------------------------
 # Small helpers
 # --------------------------------------------------------------------------
+
+def find_tesseract() -> str | None:
+    """Bundled Tesseract binary (installer ships it, v2.1.0) or system
+    install. Returns path or None (OCR then degrades to vision)."""
+    import os
+    import shutil
+    import sys
+    candidates = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates += [os.path.join(meipass, "tesseract", "tesseract.exe"),
+                       os.path.join(meipass, "tesseract.exe")]
+    exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+    candidates += [os.path.join(exe_dir, "tesseract", "tesseract.exe"),
+                   os.path.join(exe_dir, "_internal", "tesseract",
+                                "tesseract.exe"),
+                   r"C:\Program Files\Tesseract-OCR\tesseract.exe"]
+    for cand in candidates:
+        if os.path.exists(cand):
+            return cand
+    return shutil.which("tesseract")
+
 
 def _spec_ok(name: str) -> bool:
     try:

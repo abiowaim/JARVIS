@@ -487,6 +487,44 @@ def create_app(data_dir: str | Path | None = None, token: str | None = None,
                                                   voice_name=voice_name)
         return result if result["success"] else JSONResponse(result, status_code=503)
 
+    # ---- optional cloud key (Advanced, default OFF; free local is
+    # the product) + free local image model ------------------------------
+    @app.post("/api/ai/cloud-key")
+    async def cloud_key(payload: dict):
+        from .cloud import has_key, save_key
+        prov = str(payload.get("provider") or "").lower()
+        key = str(payload.get("key") or "")
+        if prov not in ("openai", "gemini") or not key:
+            return JSONResponse({"success": False,
+                                 "reason": "provider/key required"},
+                                status_code=422)
+        result = save_key(prov, key)  # Credential Manager; never logged
+        return {**result, "provider": prov, "has_key": has_key(prov)}
+
+    @app.get("/api/ai/cloud-status")
+    async def cloud_status():
+        from .cloud import has_key, provider as cloud_provider
+        cfg = config_store.get()
+        return {"provider": cloud_provider(cfg),
+                "openai_key_saved": has_key("openai"),
+                "gemini_key_saved": has_key("gemini"),
+                "free_local_default": True}
+
+    @app.get("/api/image/status")
+    async def image_status():
+        return router.images.status()
+
+    @app.post("/api/image/download-model")
+    async def image_download():
+        def progress(percent):
+            hub.publish("download_progress",
+                        {"model": "Image model (free local)",
+                         "status": "downloading", "percent": percent})
+        result = await asyncio.to_thread(router.images.download_model,
+                                         progress)
+        return result if result["success"] else JSONResponse(
+            result, status_code=503)
+
     # ---- agent / screen / lecture ------------------------------------------
     @app.post("/api/agent/stop")
     async def agent_stop():

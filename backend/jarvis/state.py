@@ -74,6 +74,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "ollama_url": "http://127.0.0.1:11434",
         "allow_model_download": False,
         "temperature": 0.7,
+        # 100% free local by default; cloud is optional Advanced only.
+        "provider": "local",  # local | openai | gemini (key in Credential Manager)
+        "cloud_model": "",
         "system_prompt": DEFAULT_SYSTEM_PROMPT,
     },
     "voice": {

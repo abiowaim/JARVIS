@@ -346,3 +346,24 @@ JARVIS is designed to stay ready like part of your system:
   other apps/tabs. Click = open JARVIS, double-click = talk,
   right-click = menu (mute mic / hide / quit), drag = move it.
   Voice: "mini mode on/off". Settings → General.
+
+### 100% Free — no API key, no credits
+
+Everything runs on your PC: brain (Ollama local models — try Smart
+qwen2.5:7b in Settings → AI for a bigger brain), Urdu voice (offline
+Piper or free Edge voice), tasveer/image (local Stable Diffusion Turbo,
+one-time ~2.5GB model download, CPU par 1-3 minute), screen reading
+(bundled Tesseract OCR). Cloud brain exists only as an optional Advanced
+setting, default OFF — you never need it.
+
+- **"Jarvis, go to Gmail by using mouse"** / "gmail kholo cursor se" —
+  cursor opens the browser, types gmail.com, verifies the inbox.
+  "Meri Gmail check karo" reads and summarises mail; replies are drafted
+  and sent only after your confirmation.
+- **"Ahmed ko WhatsApp call karo"** — opens the chat, finds the call
+  button, asks, then calls. Message bhi isi tarah confirm ke baad.
+- **Screen Watch** ("screen watch on") — JARVIS continuously understands
+  your screen context, local-only. "Yeh likho ..." types anywhere.
+- **General tasks:** Execution Mode agent observes the screen, plans one
+  step at a time, and does it — only hard limits: confidential confirm,
+  passwords/OTP/payment never, "stop task" anytime.

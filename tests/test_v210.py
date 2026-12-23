@@ -309,3 +309,68 @@ def test_router_whatsapp_urdu_confirm_gate(tmp_path, monkeypatch):
 def test_version_210(tmp_path):
     client = TestClient(create_app(tmp_path))
     assert client.get("/health").json()["version"] == "2.1.0"
+
+
+# ---- v2.1.0 expansion: Gmail cursor, WhatsApp call, free image, cloud ----
+def test_urdu_call_gmail_image_routing():
+    assert normalize_urdu_command("Ahmed ko WhatsApp call karo") == \
+        "whatsapp call Ahmed"
+    assert normalize_urdu_command("Ahmed ko WhatsApp video call karo") == \
+        "whatsapp video call Ahmed"
+    assert normalize_urdu_command("meri Gmail check karo") == "read my emails"
+    assert normalize_urdu_command("gmail kholo cursor se") == \
+        "go to gmail by cursor"
+    assert normalize_urdu_command("tasveer banao ek pahar") == \
+        "generate image ek pahar"
+    assert normalize_urdu_command("yeh likho hello students") == \
+        "type hello students"
+
+
+def test_gmail_cursor_recipe(tmp_path, monkeypatch):
+    desktop = FakeDesktop(ocr="Gmail Inbox Compose Primary")
+    engine, _ = _engine(tmp_path, desktop)
+    monkeypatch.setattr("jarvis.execution.platform_auto.launch_app",
+                        lambda name, cfg=None: {"success": True})
+    result = engine.go_to("gmail", "https://mail.google.com")
+    assert result["success"] is True
+    assert result["data"]["verified"] is True
+    assert ("type", "https://mail.google.com") in desktop.calls
+    assert ("press", "enter") in desktop.calls
+
+
+def test_whatsapp_call_confirm_gate(tmp_path, monkeypatch):
+    desktop = FakeDesktop()
+    desktop.locate = lambda label: {"x": 1700, "y": 80}
+    engine, _ = _engine(tmp_path, desktop)
+    monkeypatch.setattr("jarvis.execution.platform_auto.launch_whatsapp_desktop",
+                        lambda cfg: {"success": True})
+    result = engine.whatsapp_call("Ahmed")
+    assert result["needs_confirmation"] is True
+    assert ("click", 1700, 80) not in desktop.calls
+    sent = engine.whatsapp_press_call(1700, 80, "Ahmed")
+    assert sent["success"] is True
+    assert ("click", 1700, 80) in desktop.calls
+
+
+def test_image_basic_edit_and_honest_generate(tmp_path, monkeypatch):
+    from PIL import Image
+    from jarvis.images import ImageService
+    store = ConfigStore(tmp_path)
+    svc = ImageService(store, EventHub(), logging.getLogger("t"))
+    src = tmp_path / "in.png"
+    Image.new("RGB", (80, 60), (200, 50, 50)).save(src)
+    out = svc.basic_edit("grayscale", source=src)
+    assert out["success"] and Path(out["path"]).exists()
+    out2 = svc.basic_edit("watermark", text="Hajvery")
+    assert out2["success"]
+    # No runtime/model in test env -> honest free setup message, no key ask.
+    gen = svc.generate("a mountain")
+    assert gen["success"] is False
+    assert "API" in gen["reason"] or "model" in gen["reason"]
+
+
+def test_cloud_default_off_free():
+    from jarvis.cloud import provider
+    assert provider({}) == "local"
+    assert provider({"ai": {"provider": "openai"}}) == "openai"
+    assert provider({"ai": {"provider": "bogus"}}) == "local"

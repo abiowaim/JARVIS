@@ -19,3 +19,10 @@ piper-tts==1.4.2
 pytesseract==0.3.13
 Pillow==11.0.0
 pyautogui==0.9.54
+edge-tts==7.2.3
+# Free local image generation runtime (model downloads
+# once with consent; torch CPU installed separately in CI)
+diffusers==0.32.2
+transformers==4.47.1
+accelerate==1.2.1
+safetensors==0.4.5

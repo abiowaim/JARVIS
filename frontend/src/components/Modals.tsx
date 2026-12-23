@@ -164,6 +164,9 @@ export function SettingsModal() {
               <Field label="Class / course name"><input value={g('lecture.course', '')} onChange={(e) => put('lecture.course', e.target.value)} placeholder="e.g. Digital Marketing, Hajvery Skills Institute" /></Field>
             </>}
             {section === 'ai' && <>
+              <p className="hint"><b>100% Free — no API key, no credits.</b> Brain, voice,
+                tasveer (image) sab aap ke PC par local chalta hai. Sirf ek dafa
+                free models download hote hain, aap ki marzi se.</p>
               <p className="status-line">Ollama: <b className={(aiStatus?.ollama_running ?? aiStatus?.available) ? 'ok' : 'bad'}>{aiStatus ? ((aiStatus.ollama_running ?? aiStatus.available) ? 'running' : 'not running') : 'unknown (backend offline?)'}</b>
                 {(aiStatus?.current_model || aiStatus?.default_model) && <> · current model <b>{aiStatus.current_model || aiStatus.default_model}</b></>}
                 {aiStatus?.available && (aiStatus.model_present ? ' · model installed ✓' : ' · model NOT downloaded yet')}</p>
@@ -210,17 +213,24 @@ export function SettingsModal() {
                   const mode = e.target.value;
                   put('ai.speed_mode', mode);
                   put('ai.model', mode === 'ultra' ? 'qwen2.5:1.5b-instruct'
+                    : mode === 'smart' ? 'qwen2.5:7b-instruct'
+                    : mode === 'quality14' ? 'qwen2.5:14b-instruct'
+                    : mode === 'llama' ? 'llama3.1:8b'
                     : mode === 'quality' ? 'qwen3.5:4b' : 'qwen2.5:3b-instruct');
                 }}>
-                  <option value="ultra">⚡ Ultra-fast (qwen2.5:1.5b)</option>
-                  <option value="balanced">Balanced (qwen2.5:3b)</option>
+                  <option value="ultra">⚡ Ultra-fast (qwen2.5:1.5b, ~1GB)</option>
+                  <option value="balanced">Balanced fast (qwen2.5:3b, ~1.9GB)</option>
+                  <option value="smart">🧠 Smart (qwen2.5:7b, ~4.7GB — 17GB RAM ke liye best, thora slow)</option>
+                  <option value="llama">Llama 3.1 8b (~4.9GB, smart)</option>
+                  <option value="quality14">Quality max (qwen2.5:14b, ~9GB — sirf zyada RAM, slow)</option>
                   <option value="quality">Quality (qwen3.5:4b, slow)</option>
                 </select>
               </Field>
               <Field label="Model" hint="qwen2.5:3b-instruct = fast; qwen2.5:1.5b-instruct = ultra-fast; qwen3.5:4b = smarter but slow on CPU">
                 <select value={g('ai.model', aiStatus?.current_model || aiStatus?.default_model || 'qwen2.5:3b-instruct')} onChange={(e) => put('ai.model', e.target.value)}>
                   {Array.from(new Set([g('ai.model', aiStatus?.default_model || 'qwen2.5:3b-instruct'),
-                    'qwen2.5:3b-instruct', 'qwen2.5:1.5b-instruct', 'qwen3.5:4b', ...models].filter(Boolean)))
+                    'qwen2.5:3b-instruct', 'qwen2.5:1.5b-instruct', 'qwen2.5:7b-instruct',
+                    'qwen2.5:14b-instruct', 'llama3.1:8b', 'qwen3.5:4b', ...models].filter(Boolean)))
                     .map((m) => <option key={m} value={m}>{m}{models.includes(m) ? ' (installed)' : ''}</option>)}
                 </select>
               </Field>
@@ -236,6 +246,47 @@ export function SettingsModal() {
                 <input type="range" min={0} max={1.5} step={0.05} value={g('ai.temperature', 0.7)} onChange={(e) => put('ai.temperature', Number(e.target.value))} />
               </Field>
               <Field label="Ollama URL"><input value={g('ai.ollama_url', 'http://127.0.0.1:11434')} onChange={(e) => put('ai.ollama_url', e.target.value)} /></Field>
+              <h3>🎨 Tasveer / Image (free, local)</h3>
+              <p className="hint">"Tasveer banao ..." bolein — Stable Diffusion Turbo aap ke
+                PC par banayega (CPU par 1-3 minute). Pehle ek dafa free model
+                download (~2.5GB). Koi API key/credit nahi. Video generation
+                abhi nahi hai (woh cloud mangti hai).</p>
+              <button className="btn" disabled={aiBusy === 'image'} onClick={async () => {
+                setAiBusy('image');
+                try { const r: any = await api.downloadImageModel();
+                  toast(r?.success ? 'success' : 'error', r?.success ? 'Image model ready — "tasveer banao" bolein' : (r?.reason || 'Download failed'));
+                } catch (e: any) { toast('error', `Image model: ${errMsg(e)}`); }
+                finally { setAiBusy(''); }
+              }}>{aiBusy === 'image' ? <Loader2 size={14} className="spin" /> : <Download size={14} />} Download free image model (~2.5GB)</button>
+              <details>
+                <summary>Advanced (optional) — Cloud brain</summary>
+                <p className="hint">Default OFF hai aur zaroori nahi — sab free local chalta hai.
+                  Agar aap khud OpenAI/Gemini key dein to data PC se bahar jayega
+                  aur un ke credits lagen ge. Key Windows Credential Manager mein
+                  save hoti hai, kabhi chat/log mein nahi.</p>
+                <Field label="Provider">
+                  <select value={g('ai.provider', 'local')} onChange={(e) => put('ai.provider', e.target.value)}>
+                    <option value="local">Local free (recommended)</option>
+                    <option value="openai">OpenAI (apni key, credits lagen ge)</option>
+                    <option value="gemini">Google Gemini (apni key)</option>
+                  </select>
+                </Field>
+                <Field label="Cloud model"><input value={g('ai.cloud_model', '')}
+                  placeholder="gpt-4o-mini / gemini-2.0-flash"
+                  onChange={(e) => put('ai.cloud_model', e.target.value)} /></Field>
+                <Field label="API key (sirf agar cloud chahiye)">
+                  <input type="password" placeholder="key yahan paste karein, Save dabayein"
+                    onChange={(e) => { (window as any).__jarvisCloudKey = e.target.value; }} />
+                </Field>
+                <button className="btn" onClick={async () => {
+                  const key = (window as any).__jarvisCloudKey || '';
+                  const prov = g('ai.provider', 'local');
+                  if (!key || prov === 'local') { toast('error', 'Pehle provider chunein aur key likhein'); return; }
+                  try { await api.cloudKey(prov, key); (window as any).__jarvisCloudKey = '';
+                    toast('success', 'Key Credential Manager mein save ho gayi'); }
+                  catch (e: any) { toast('error', errMsg(e)); }
+                }}>Save key securely</button>
+              </details>
               <Field label="System prompt"><textarea rows={4} value={g('ai.system_prompt', '')} onChange={(e) => put('ai.system_prompt', e.target.value)} placeholder="You are JARVIS…" /></Field>
             </>}
             {section === 'accounts' && <>

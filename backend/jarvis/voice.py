@@ -272,8 +272,45 @@ class VoiceService:
             self.logger.exception("piper voice download failed")
             return {"success": False, "reason": f"Voice download failed: {exc}"}
 
+    def _edge_speak(self, text: str, voice: str) -> bytes | None:
+        """Free Microsoft Edge TTS (no API key/credits; needs internet).
+        Urdu: ur-PK-AsadNeural. Offline fallback is Piper."""
+        if not _has("edge_tts"):
+            return None
+        try:
+            import asyncio
+            import tempfile
+
+            import edge_tts
+
+            async def _run(path: str):
+                await edge_tts.Communicate(text, voice).save(path)
+
+            with tempfile.NamedTemporaryFile(suffix=".mp3",
+                                             delete=False) as fh:
+                tmp = fh.name
+            asyncio.run(_run(tmp))
+            data = Path(tmp).read_bytes()
+            Path(tmp).unlink(missing_ok=True)
+            return data or None
+        except Exception as exc:  # noqa: BLE001
+            self.logger.info("edge-tts unavailable (%s) — Piper fallback", exc)
+            return None
+
     def speak(self, text: str) -> tuple[bytes | None, dict]:
-        """Return (wav_bytes, status). wav_bytes is None when TTS unavailable."""
+        """Return (audio_bytes, status). None when TTS unavailable.
+        Urdu: offline Piper ur_PK if downloaded, else free edge-tts
+        ur-PK-AsadNeural (internet), else British Piper/Windows."""
+        cfg0 = self.config_store.get().get("voice", {})
+        from .i18n import reply_language
+        import re as _re0
+        wants_urdu0 = bool(_re0.search(r"[\u0600-\u06FF]", text)) or \
+            reply_language(self.config_store.get()) in ("ur", "mix")
+        if wants_urdu0 and not self.urdu_voice_path().exists():
+            audio = self._edge_speak(
+                text, cfg0.get("edge_urdu_voice") or "ur-PK-AsadNeural")
+            if audio:
+                return audio, {"success": True, "engine": "edge-tts-free"}
         if not _has("piper"):
             return None, {"success": False, "reason": "Text-to-speech unavailable: piper-tts is not installed."}
         cfg = self.config_store.get().get("voice", {})
