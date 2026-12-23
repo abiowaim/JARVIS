@@ -26,15 +26,20 @@ MISHEARINGS = {
     "schedule meeting": "setup meeting", "arrange meeting": "setup meeting",
     "what is on my screen": "what's on my screen",
     "read my screen": "read this screen",
+    "move my mouth": "move my mouse", "move the mouth": "move the mouse",
+    "scroll dawn": "scroll down", "clique": "click",
 }
 
 VERBS = ["open", "play", "call", "message", "email", "search", "close",
          "launch", "remind", "note", "weather", "volume", "pause", "stop",
-         "research", "setup", "book", "find", "draft", "read", "check"]
+         "research", "setup", "book", "find", "draft", "read", "check",
+         "move", "wiggle", "click", "scroll", "type", "write", "drag",
+         "press", "tap"]
 TARGETS = ["chrome", "youtube", "whatsapp", "spotify", "gmail", "facebook",
            "instagram", "chess", "lichess", "vscode", "notepad", "calculator",
            "explorer", "terminal", "discord", "zoom", "teams", "weather",
-           "reminder", "timer", "email", "inbox", "meeting", "screen"]
+           "reminder", "timer", "email", "inbox", "meeting", "screen",
+           "mouse", "cursor", "keyboard", "desktop"]
 
 
 def edit_distance(a: str, b: str) -> int:
@@ -94,7 +99,15 @@ def correct_transcript(text: str, config: dict | None = None) -> tuple[str, bool
                                 "lock", "sleep", "restart", "shutdown", "timer",
                                 "note", "add", "convert", "tell", "show", "any",
                                 "explain", "teach", "lecture", "stop", "next",
-                                "pause", "resume", "end", "draft", "research"}
+                                "pause", "resume", "end", "draft", "research",
+                                "move", "wiggle", "click", "scroll", "type",
+                                "write", "drag", "press", "tap", "can",
+                                # exact commands fuzzy matching must never
+                                # "fix" (mute -> move was a real bug)
+                                "mute", "unmute", "reply", "seo", "audit",
+                                "keyword", "keywords", "battery", "weather",
+                                "previous", "select", "copy", "paste", "cut",
+                                "undo", "redo", "jarvis", "please"}
     STOP = {"the", "my", "me", "in", "on", "to", "a", "an", "is", "it",
             "of", "for", "and", "please", "time", "date", "music", "song"}
     for i, tok in enumerate(tokens):
@@ -127,6 +140,7 @@ KNOWN_INTENT = re.compile(
     r"^(open|launch|close|play|pause|stop|volume|mute|unmute|next|previous|"
     r"call|message|email|search|remind|note|timer|weather|read|check|"
     r"setup|research|draft|book|find|remember|forget|lock|sleep|restart|"
+    r"move|wiggle|click|scroll|type|write|drag|press|tap|reply|seo|audit|keyword|"
     r"shutdown|help|what|how|who|when|where|why|calculate|convert)\b", re.I)
 
 

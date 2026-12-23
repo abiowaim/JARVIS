@@ -21,14 +21,15 @@ from .accounts import load_password, password_storage_kind, store_password
 from .commands import CommandRouter
 from .diagnostics import run_diagnostics
 from .services import FAST_MODEL, RECOMMENDED_MODEL, TOOL_SCHEMA, ULTRA_FAST_MODEL, OllamaClient, WeatherService
-from .state import ConfigStore, Database, EventHub, default_data_dir, setup_logging, telemetry
+from .state import (ConfigStore, Database, EventHub, build_system_prompt,
+                    default_data_dir, setup_logging, telemetry)
 from .vision import VisionService, classify_gesture, vision_status
 from .agent import TaskAgent
 from .lecture import generate_lecture, save_lecture_notes
 from .screen import ScreenService
 from .voice import VoiceService
 
-VERSION = "2.0.7"
+VERSION = "2.0.8"
 
 
 class CommandRequest(BaseModel):
@@ -319,9 +320,9 @@ def create_app(data_dir: str | Path | None = None, token: str | None = None,
     async def ai_chat(payload: ChatIn):
         messages = payload.messages or ([{"role": "user", "content": payload.message}] if payload.message else [])
         if messages and not any(m.get("role") == "system" for m in messages):
-            prompt = config_store.get().get("ai", {}).get("system_prompt")
-            if prompt:
-                messages = [{"role": "system", "content": prompt}, *messages]
+            messages = [{"role": "system",
+                         "content": build_system_prompt(config_store.get())},
+                        *messages]
         if not messages:
             return JSONResponse({"detail": "messages or message required"}, status_code=422)
 

@@ -105,6 +105,25 @@ def _decode(value) -> str:
     return "".join(parts).strip()
 
 
+def _body_text(msg: email.message.Message, limit: int = 4000) -> str:
+    body = ""
+    if msg.is_multipart():
+        for part in msg.walk():
+            if part.get_content_type() == "text/plain" and "attachment" not in str(part.get("Content-Disposition") or ""):
+                try:
+                    body = part.get_payload(decode=True).decode(part.get_content_charset() or "utf-8", "replace")
+                except Exception:  # noqa: BLE001
+                    body = ""
+                break
+    else:
+        try:
+            payload = msg.get_payload(decode=True)
+            body = payload.decode(msg.get_content_charset() or "utf-8", "replace") if payload else ""
+        except Exception:  # noqa: BLE001
+            body = ""
+    return re.sub(r"\n{3,}", "\n\n", body).strip()[:limit]
+
+
 def _snippet(msg: email.message.Message, limit: int = 160) -> str:
     body = ""
     if msg.is_multipart():
@@ -167,6 +186,7 @@ class EmailService:
                         "subject": _decode(msg.get("Subject")) or "(no subject)",
                         "date": str(msg.get("Date") or ""),
                         "snippet": _snippet(msg),
+                        "body": _body_text(msg),
                     })
             return {"success": True, "messages": messages}
         except imaplib.IMAP4.error:

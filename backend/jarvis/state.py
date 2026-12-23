@@ -17,6 +17,50 @@ from typing import Any
 
 import psutil
 
+# v2.0.8: the LLM must KNOW it has hands. Without this, "move my mouse"
+# fell to plain chat and the model improvised "as an AI I can't...".
+CAPABILITIES_PROMPT = (
+    "You are J.A.R.V.I.S., a desktop assistant living INSIDE the user's "
+    "Windows PC — not a cloud chatbot. You HAVE real abilities on this "
+    "machine, executed by your built-in tools: move/click/drag the user's "
+    "actual mouse, type on their keyboard, scroll, press keys; see and read "
+    "their screen (Screen Watch); open apps and any website; play YouTube/"
+    "Spotify; play chess against a bot on screen; set up meetings, alarms, "
+    "reminders and timers; read and (with confirmation) send email; open "
+    "WhatsApp chats and call screens; research topics into notes; remember "
+    "facts; and teach lectures to students in Lecture Mode. "
+    "NEVER say 'as an AI I cannot' / 'I don't have the capability' about "
+    "these abilities — you do. Normal tasks are done immediately without "
+    "asking. Confidential/sensitive actions (passwords, OTPs, banking/"
+    "payment, personal documents, sending messages/emails, deleting, "
+    "sharing externally) always ask the user first, even in Full control. "
+    "If a permission is off, say exactly how to enable it (Settings > "
+    "Privacy > Full control) instead of refusing. Never claim an action "
+    "succeeded unless a tool confirmed it."
+)
+DEFAULT_SYSTEM_PROMPT = (
+    CAPABILITIES_PROMPT + " Address the user as 'Sir'. Be calm, witty and "
+    "professional. Reply in 1-2 short spoken sentences unless asked for detail."
+)
+_OLD_DEFAULT_PROMPTS = {
+    "",
+    "You are J.A.R.V.I.S., a calm, witty, professional desktop assistant. "
+    "Address the user as 'Sir'. Reply in 1-2 short spoken sentences unless "
+    "asked for detail. Never claim an action succeeded without confirmation.",
+}
+
+
+def build_system_prompt(config: dict | None) -> str:
+    """User's custom prompt (if any) + capabilities block always appended,
+    so a saved/old prompt can never make JARVIS deny its own abilities."""
+    custom = str(((config or {}).get("ai") or {}).get("system_prompt") or "").strip()
+    if not custom or custom in _OLD_DEFAULT_PROMPTS:
+        return DEFAULT_SYSTEM_PROMPT
+    if "NEVER say" in custom and "mouse" in custom:
+        return custom
+    return custom + "\n\n" + CAPABILITIES_PROMPT
+
+
 DEFAULT_CONFIG: dict[str, Any] = {
     "user": {"name": "Adnan", "address_form": "Sir"},
     "ai": {
@@ -25,11 +69,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "ollama_url": "http://127.0.0.1:11434",
         "allow_model_download": False,
         "temperature": 0.7,
-        "system_prompt": (
-            "You are J.A.R.V.I.S., a calm, witty, professional desktop assistant. "
-            "Address the user as 'Sir'. Reply in 1-2 short spoken sentences unless "
-            "asked for detail. Never claim an action succeeded without confirmation."
-        ),
+        "system_prompt": DEFAULT_SYSTEM_PROMPT,
     },
     "voice": {
         "enabled": True,
@@ -109,6 +149,9 @@ class ConfigStore:
                     # is NOT a true first run — never reshow the setup wizard
                     # after an upgrade (older versions didn't always persist
                     # setup_complete, e.g. when the wizard was skipped).
+                    if str(self.data.get("ai", {}).get("system_prompt") or "").strip() in _OLD_DEFAULT_PROMPTS:
+                        self.data.setdefault("ai", {})["system_prompt"] = DEFAULT_SYSTEM_PROMPT
+                        self.save()
                     if not self.data.get("setup_complete"):
                         self.data["setup_complete"] = True
                         self.save()

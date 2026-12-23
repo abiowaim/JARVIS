@@ -106,8 +106,9 @@ export async function sendCommand(raw: string, confirm = false): Promise<void> {
   // Conversational questions stream token-by-token from the local AI with
   // sentence-level TTS, so JARVIS feels alive instead of waiting in silence.
   // Deterministic commands (apps, media, time, weather…) keep the fast route.
-  const deterministic = /^\//.test(text) || /^(open|close|launch|play|pause|stop|resume|volume|mute|unmute|next|previous|lock|sleep|restart|shutdown|shut down|remember|remind|note|timer|search|google|email|send|message|whatsapp|text|call|phone|ring|read|check|watch|what time|what'?s the time|what is the time|what'?s the date|what is the date|what day|weather|how is my system|system status|battery|help|are you there|good (morning|afternoon|evening)|hello|hi\b|hey\b|setup|set up|schedule|arrange|book|research|draft|explain|teach|lecture|stop task|what'?s on my screen|read this screen)/i.test(text)
-    || /\b(what time is it|battery percentage|system status)\b/i.test(text);
+  const deterministic = /^\//.test(text)
+    || /^(?:jarvis[,\s]+)?(?:please[,\s]+)?(?:open|close|launch|play|pause|stop|resume|volume|mute|unmute|next|previous|lock|sleep|restart|shutdown|shut down|remember|remind|note|timer|search|google|email|send|message|whatsapp|text|call|phone|ring|read|check|watch|move|wiggle|shake|click|double[ -]?click|right[ -]?click|middle[ -]?click|tap|scroll|type|write|press|drag|select all|copy|paste|cut|undo|redo|page down|page up|what time|what'?s the time|what is the time|what'?s the date|what is the date|what day|what can you do|weather|how is my system|system status|battery|help|are you there|good (morning|afternoon|evening)|hello|hi\b|hey\b|setup|set up|schedule|arrange|book|research|draft|reply|seo|audit|keyword|explain|teach|lecture|stop task|what'?s on my screen|read this screen|show me|can you (move|control|click|type|scroll|drag|see|watch|play chess|teach|call|message|email|open))/i.test(text)
+    || /\b(what time is it|battery percentage|system status|move my mouse|control my (mouse|screen))\b/i.test(text);
   if (!confirm && !deterministic && S().connected) {
     try {
       const id = s.addMessage('jarvis', '…');
@@ -144,6 +145,9 @@ export async function sendCommand(raw: string, confirm = false): Promise<void> {
     if (res?.needs_confirmation) {
       s.set({ pendingConfirm: { text, prompt: res.reply || res.confirmation_prompt || 'Are you sure?' }, aiState: 'idle' });
       s.addMessage('jarvis', res.reply || 'That needs your confirmation first.');
+      speak((res.reply || '').length > 350
+        ? 'Draft ready on screen, Sir. Please read it and confirm before I send.'
+        : (res.reply || 'That needs your confirmation first, Sir.'));
       return;
     }
     const reply = res?.reply || res?.message || (res?.success ? 'Done.' : 'Command completed with no reply.');
@@ -151,10 +155,14 @@ export async function sendCommand(raw: string, confirm = false): Promise<void> {
     s.addLog(res?.success === false ? 'warn' : 'info', `Command "${text}" → ${res?.action || 'ok'}`);
     if (res?.data?.weather) s.set({ weather: normalizeWeather(res.data.weather) });
     s.set({ aiState: 'idle' });
-    speak(reply);
+    // Long replies (drafts, audits, blog posts): speak the opening only,
+    // full text stays on screen / in the saved file.
+    speak(reply.length > 450
+      ? reply.slice(0, 320).replace(/\s+\S*$/, '') + '. Full text is on screen, Sir.'
+      : reply);
   } catch (e: any) {
     // Plain questions: try streamed local AI chat before giving up.
-    const looksLikeQuestion = !text.startsWith('/') && !/^(open|close|launch|play|pause|stop|volume|mute|unmute|next|previous)\b/i.test(text);
+    const looksLikeQuestion = !text.startsWith('/') && !/^(open|close|launch|play|pause|stop|volume|mute|unmute|next|previous|move|wiggle|click|scroll|type|write|press|drag|tap)\b/i.test(text);
     if (looksLikeQuestion && S().connected) {
       try {
         const id = s.addMessage('jarvis', '…');

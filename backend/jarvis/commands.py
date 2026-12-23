@@ -11,8 +11,9 @@ from urllib.parse import quote, quote_plus
 
 from . import platform_auto
 from .accounts import EmailService, normalize_phone, resolve_contact, whatsapp_url
+from .content import audit_markdown, fetch_and_audit, generate_content, save_content
 from .correction import correct_transcript, looks_like_command
-from .state import telemetry
+from .state import build_system_prompt, telemetry
 
 WEBSITES = {
     "google": "https://www.google.com", "youtube": "https://www.youtube.com",
@@ -55,12 +56,23 @@ def resolve_open_url(target: str) -> str | None:
     return None
 
 HELP_TEXT = (
-    "I can open apps and websites, search the web, control media and volume, tell the time, date, "
-    "battery and system status, remember and recall facts, take notes, set reminders and timers, "
-    "manage to-dos, report the weather, calculate, convert units, toggle camera/microphone, "
-    "read and send email, open WhatsApp chats, open call screens, play chess against a bot, "
-    "set up meetings, research topics into notes, read your screen, and teach lectures. "
-    "Try: 'open chrome', 'read my emails', 'message Ahmed on WhatsApp saying I am coming', 'call Ahmed'."
+    "I live in your system, Sir, and I can act on it. "
+    "Mouse and screen: 'move my mouse', 'click the Play button', 'scroll down', "
+    "'type hello', 'what\'s on my screen'. "
+    "Tasks: open apps and any website, play a YouTube video or Spotify song, "
+    "play chess against a bot, set up meetings, set alarms/reminders/timers, "
+    "research a topic into a note. "
+    "Communication: read your emails and draft replies (I confirm before sending), "
+    "read visible WhatsApp chats on screen and draft replies for you to send, "
+    "open call screens. "
+    "SEO and content: 'SEO audit hajverycollege.com', 'write a blog post about "
+    "digital marketing', 'keyword ideas for computer courses', 'write a social "
+    "post about admissions'. "
+    "Teaching: 'explain digital marketing to my students' starts Lecture Mode. "
+    "Plus weather, time, battery, system status, memory, notes, to-dos, "
+    "calculator and unit conversion. Normal tasks I do immediately; "
+    "confidential things — passwords, OTPs, banking, sending, deleting — "
+    "I always ask you first."
 )
 
 _OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
@@ -187,9 +199,40 @@ class CommandRouter:
         self.agent = agent
         self.screen = screen
         self.desktop = desktop
+        # Drafts awaiting the user's confirmation (confidential rule):
+        # key = normalised command text, value = draft payload.
+        self._pending_drafts: dict[str, dict] = {}
+        self.whatsapp_wait_s = 4.0  # let WhatsApp Web load before reading
 
     def _result(self, reply, action="none", success=True, data=None, **extra):
         return {"reply": reply, "action": action, "success": success, "data": data or {}, **extra}
+
+    async def _ai_text(self, system: str, user: str, num_predict: int = 350) -> str:
+        """LLM text or '' if model unavailable (callers fall back honestly)."""
+        try:
+            status = await self.ollama.status()
+            if status.get("available") and status.get("model_present"):
+                ai = await self.ollama.chat(
+                    [{"role": "system", "content": system},
+                     {"role": "user", "content": user}],
+                    num_predict=num_predict, num_ctx=4096, temperature=0.6)
+                if ai.get("success") and ai.get("reply"):
+                    return ai["reply"].strip()
+        except Exception:  # noqa: BLE001
+            pass
+        return ""
+
+    @staticmethod
+    def _draft_instruction(verb: str, rest: str) -> str:
+        verb = (verb or "").lower()
+        rest = (rest or "").strip(" .")
+        if verb.startswith("agree"):
+            return f"Agree politely. {rest}".strip()
+        if verb.startswith("declin") or verb.startswith("refus"):
+            return f"Decline politely and professionally. {rest}".strip()
+        if verb.startswith("thank"):
+            return f"Thank them warmly. {rest}".strip()
+        return rest
 
     async def _youtube_top_video(self, query: str) -> str:
         """First video result URL (autoplay), via search-page HTML; no API key.
@@ -208,42 +251,216 @@ class CommandRouter:
             pass
         return search_url
 
+    # Named screen places -> (x fraction, y fraction). Corners are inset
+    # so the pyautogui corner failsafe is never tripped.
+    _PLACES = {
+        "center": (0.5, 0.5), "centre": (0.5, 0.5), "middle": (0.5, 0.5),
+        "top left": (0.08, 0.08), "top right": (0.92, 0.08),
+        "bottom left": (0.08, 0.92), "bottom right": (0.92, 0.92),
+        "top": (0.5, 0.08), "bottom": (0.5, 0.92),
+        "left": (0.08, 0.5), "right": (0.92, 0.5),
+        "top center": (0.5, 0.08), "top centre": (0.5, 0.08),
+        "bottom center": (0.5, 0.92), "bottom centre": (0.5, 0.92),
+    }
+    _KEYS = {"enter", "return", "escape", "esc", "tab", "space", "backspace",
+             "delete", "del", "home", "end", "page up", "page down",
+             "pageup", "pagedown", "up", "down", "left", "right",
+             "up arrow", "down arrow", "left arrow", "right arrow",
+             "shift", "ctrl", "control", "alt", "win", "windows", "caps lock"}
+
+    @classmethod
+    def is_desktop_command(cls, low: str) -> bool:
+        """Natural desktop phrasings that must NEVER fall to plain chat."""
+        if re.match(r"(move|wiggle|shake)( (my|the))? (mouse|cursor|pointer)\b", low):
+            return True
+        if re.match(r"(show|prove|demonstrate)\b.*\b(control|move)\b.*\b(mouse|screen|cursor)\b", low):
+            return True
+        if re.match(r"(click|double[ -]?click|right[ -]?click|middle[ -]?click|tap)\b", low):
+            return True
+        if re.match(r"scroll\b", low) or low in ("page down", "page up"):
+            return True
+        if re.match(r"(type|write)(?! down\b)(?! (an? )?(\w+ )?(email|letter|note|essay|story|poem|message|blog|article|post|ad|advertisement|script|caption|content)\b) .+", low):
+            return True
+        if re.match(r"press .+", low) or re.match(r"drag\b", low):
+            return True
+        if low in ("select all", "copy", "paste", "cut", "undo", "redo"):
+            return True
+        return False
+
     def _desktop_command(self, raw: str, low: str, sir: str) -> dict:
         """Synchronous desktop action (run in thread). Logs every step."""
         d = self.desktop
         try:
-            m = re.match(r"scroll (down|up)(?: (\d+))?$", low)
+            # --- demo / wiggle / move mouse ---
+            if re.match(r"(wiggle|shake)( (my|the))? (mouse|cursor|pointer)", low) or \
+                    re.match(r"move (my|the) (mouse|cursor|pointer)( around| in a circle| please)?$", low) or \
+                    re.match(r"(show|prove|demonstrate)\b.*\b(control|move)\b.*\b(mouse|screen|cursor)\b", low) or \
+                    low in ("move mouse", "move my mouse"):
+                res = d.demo_move() if hasattr(d, "demo_move") else {"success": False}
+                if isinstance(res, dict) and res.get("success"):
+                    return {"reply": f"Certainly, {sir} — your mouse, under my control. "
+                                     "Tell me what to click, type or open next.",
+                            "success": True, "data": res}
+                return {"reply": (res.get("reason") if isinstance(res, dict) else None) or
+                        f"I couldn't move the mouse, {sir}. Check Full control is on.",
+                        "success": False}
+            m = re.match(r"move (?:my |the )?(?:mouse|cursor|pointer) to (?:the )?(.+)$", low)
             if m:
-                clicks = int(m.group(2) or 5)
+                place = m.group(1).strip()
+                if place in self._PLACES:
+                    size = d.screen_size() if hasattr(d, "screen_size") else None
+                    if not size:
+                        return {"reply": f"I couldn't read your screen size, {sir}.",
+                                "success": False}
+                    fx, fy = self._PLACES[place]
+                    res = d.move_to(int(size[0] * fx), int(size[1] * fy))
+                    ok = res.get("success", True) if isinstance(res, dict) else bool(res)
+                    return {"reply": f"Mouse at the {place}, {sir}." if ok else
+                            (res.get("reason") or f"Mouse move failed, {sir}."),
+                            "success": bool(ok)}
+                coord = re.match(r"(\d+)\s*[,x ]\s*(\d+)$", place)
+                if coord:
+                    res = d.move_to(int(coord.group(1)), int(coord.group(2)))
+                    ok = res.get("success", True) if isinstance(res, dict) else bool(res)
+                    return {"reply": f"Mouse moved, {sir}." if ok else
+                            (res.get("reason") or f"Mouse move failed, {sir}."),
+                            "success": bool(ok)}
+                # Named UI target: move onto it without clicking.
+                hit = d.locate(place) if hasattr(d, "locate") else None
+                if hit:
+                    res = d.move_to(hit["x"], hit["y"])
+                    ok = res.get("success", True) if isinstance(res, dict) else bool(res)
+                    return {"reply": f"Mouse over {place}, {sir}." if ok else
+                            f"Mouse move failed, {sir}.", "success": bool(ok)}
+                return {"reply": f"I couldn't find '{place}' on your screen, {sir}. "
+                                 "Try 'move mouse to center' or name a visible button.",
+                        "success": False}
+            m = re.match(r"move (?:my |the )?(?:mouse|cursor|pointer) (left|right|up|down)"
+                         r"(?: (\d+)(?: pixels)?| a little| a bit)?$", low)
+            if m:
+                dist = int(m.group(2) or 200)
+                dx, dy = {"left": (-dist, 0), "right": (dist, 0),
+                          "up": (0, -dist), "down": (0, dist)}[m.group(1)]
+                pos = d.position() if hasattr(d, "position") else None
+                if not pos:
+                    return {"reply": f"I couldn't read the mouse position, {sir}.",
+                            "success": False}
+                res = d.move_to(pos[0] + dx, pos[1] + dy)
+                ok = res.get("success", True) if isinstance(res, dict) else bool(res)
+                return {"reply": f"Moved {m.group(1)}, {sir}." if ok else
+                        f"Mouse move failed, {sir}.", "success": bool(ok)}
+            # --- scroll ---
+            if low in ("page down", "scroll page down"):
+                d.press("pagedown")
+                return {"reply": f"Page down, {sir}.", "success": True}
+            if low in ("page up", "scroll page up"):
+                d.press("pageup")
+                return {"reply": f"Page up, {sir}.", "success": True}
+            m = re.match(r"scroll to (?:the )?(top|bottom)(?: of (?:the )?(?:page|screen))?$", low)
+            if m:
+                d.press("home" if m.group(1) == "top" else "end")
+                return {"reply": f"Scrolled to the {m.group(1)}, {sir}.", "success": True}
+            m = re.match(r"scroll (down|up)(?: (\d+)| a little| a bit| more| please)?$", low)
+            if m:
+                clicks = int(m.group(2) or (2 if "little" in low or "bit" in low else 5))
                 d.scroll(-clicks if m.group(1) == "down" else clicks)
                 return {"reply": f"Scrolled {m.group(1)}, {sir}.", "success": True}
-            m = re.match(r"type (.+)$", raw, re.I)
-            if m:
+            if low == "scroll":
+                d.scroll(-5)
+                return {"reply": f"Scrolled down, {sir}.", "success": True}
+            # --- type / write ---
+            m = re.match(r"(?:type|write)(?: out| in)? (.+)$", raw, re.I)
+            if m and not re.match(r"write down\b", low):
                 text = m.group(1).strip(" \"'")
                 if re.search(r"password|otp|one[- ]time code", text, re.I):
                     return {"reply": f"I never type passwords or OTPs, {sir} — "
                                      "please enter that yourself.", "success": False}
                 d.type_text(text)
                 return {"reply": f"Typed it, {sir}.", "success": True}
-            m = re.match(r"press (.+)$", low)
+            # --- editing shortcuts ---
+            shortcuts = {"select all": ("ctrl", "a"), "copy": ("ctrl", "c"),
+                         "paste": ("ctrl", "v"), "cut": ("ctrl", "x"),
+                         "undo": ("ctrl", "z"), "redo": ("ctrl", "y")}
+            if low in shortcuts:
+                d.hotkey(*shortcuts[low])
+                return {"reply": f"Done, {sir}.", "success": True}
+            # --- drag ---
+            m = re.match(r"drag (?:the )?(.+?) to (?:the )?(.+)$", low)
+            if m and m.group(1) not in ("down", "up", "left", "right"):
+                src = d.locate(m.group(1)) if hasattr(d, "locate") else None
+                dst = d.locate(m.group(2)) if hasattr(d, "locate") else None
+                if src and dst:
+                    d.move_to(src["x"], src["y"])
+                    res = d.drag_to(dst["x"], dst["y"])
+                    ok = res.get("success", True) if isinstance(res, dict) else bool(res)
+                    return {"reply": f"Dragged {m.group(1)} to {m.group(2)}, {sir}."
+                            if ok else f"Drag failed, {sir}.", "success": bool(ok)}
+                return {"reply": f"I couldn't find both drag targets on screen, {sir} — "
+                                 f"'{m.group(1)}' and '{m.group(2)}' must be visible.",
+                        "success": False}
+            m = re.match(r"drag (down|up|left|right)(?: (\d+))?$", low)
             if m:
-                keys = [k.strip() for k in re.split(r"\+| and ", m.group(1)) if k.strip()]
-                if len(keys) > 1:
-                    d.hotkey(*keys)
-                else:
-                    d.press(keys[0])
-                return {"reply": f"Pressed {'+'.join(keys)}, {sir}.", "success": True}
-            m = re.match(r"(double|right)[ -]?click (?:on )?(?:the )?(.+)$", low)
+                dist = int(m.group(2) or 300)
+                dx, dy = {"left": (-dist, 0), "right": (dist, 0),
+                          "up": (0, -dist), "down": (0, dist)}[m.group(1)]
+                pos = d.position() if hasattr(d, "position") else None
+                if not pos:
+                    return {"reply": f"I couldn't read the mouse position, {sir}.",
+                            "success": False}
+                res = d.drag_to(pos[0] + dx, pos[1] + dy)
+                ok = res.get("success", True) if isinstance(res, dict) else bool(res)
+                return {"reply": f"Dragged {m.group(1)}, {sir}." if ok else
+                        f"Drag failed, {sir}.", "success": bool(ok)}
+            # --- press: key/combo vs button target ---
+            m = re.match(r"press (?:the )?(.+)$", low)
+            if m:
+                arg = re.sub(r" (button|icon|link|key)$", "", m.group(1)).strip()
+                keys = [k.strip() for k in re.split(r"\+| and ", arg) if k.strip()]
+                is_key = (arg in self._KEYS or re.fullmatch(r"f\d{1,2}", arg)
+                          or (len(keys) > 1 and all(
+                              k in self._KEYS or len(k) == 1 for k in keys)))
+                if is_key:
+                    norm = {"return": "enter", "esc": "escape", "del": "delete",
+                            "page up": "pageup", "page down": "pagedown",
+                            "up arrow": "up", "down arrow": "down",
+                            "left arrow": "left", "right arrow": "right",
+                            "control": "ctrl", "windows": "win"}
+                    keys = [norm.get(k, k) for k in keys]
+                    if len(keys) > 1:
+                        d.hotkey(*keys)
+                    else:
+                        d.press(keys[0])
+                    return {"reply": f"Pressed {'+'.join(keys)}, {sir}.", "success": True}
+                result = d.click_target(arg)
+                ok = result.get("success") if isinstance(result, dict) else bool(result)
+                return {"reply": f"Pressed {arg}, {sir}." if ok else
+                        f"I couldn't find '{arg}' on your screen, {sir}.",
+                        "success": bool(ok)}
+            # --- click / tap ---
+            if low in ("click", "click here", "left click"):
+                res = d.click()
+                ok = res.get("success", True) if isinstance(res, dict) else bool(res)
+                return {"reply": f"Clicked, {sir}." if ok else f"Click failed, {sir}.",
+                        "success": bool(ok)}
+            m = re.match(r"(double|right|middle)[ -]?click (?:on )?(?:the )?(.+)$", low)
             kind = m.group(1) if m else "click"
-            target = (m.group(2) if m else
-                      re.match(r"click (?:on )?(?:the )?(.+?)(?: button| icon| link)?$", low).group(1)).strip()
-            result = d.click_target(target,
-                                    button="right" if kind == "right" else "left",
-                                    clicks=2 if kind == "double" else 1)
+            if m:
+                target = re.sub(r" (button|icon|link)$", "", m.group(2)).strip()
+            else:
+                cm = re.match(r"(?:click|tap) (?:on )?(?:the )?(.+?)(?: button| icon| link)?$", low)
+                target = cm.group(1).strip() if cm else ""
+            if not target:
+                return {"reply": f"Click what, {sir}? Name a visible button, "
+                                 "or say 'click here'.", "success": False}
+            result = d.click_target(
+                target,
+                button=kind if kind in ("right", "middle") else "left",
+                clicks=2 if kind == "double" else 1)
             if isinstance(result, dict):
                 if result.get("success"):
-                    return {"reply": f"Clicked {target}, {sir}.", "success": True, "data": result}
-                return {"reply": result.get("reply") or
+                    return {"reply": f"Clicked {target}, {sir}.", "success": True,
+                            "data": result}
+                return {"reply": result.get("reply") or result.get("reason") or
                         f"I couldn't find '{target}' on your screen, {sir}. "
                         "Make sure it's visible and try again, or tell me where it is.",
                         "success": False, "data": result}
@@ -274,6 +491,7 @@ class CommandRouter:
                     "correction_confirm", success=False, needs_confirmation=True)
             raw = corrected
         low = re.sub(r"^(jarvis|hey jarvis|ok jarvis)[,\s]+", "", raw.lower()).strip(" .!?")
+        low_unstripped = low  # "can you move my mouse?" is a capability ask
         low = re.sub(r"^(please|can you|could you|would you|kindly)[,\s]+", "", low).strip(" .!?")
         raw = re.sub(r"^(please|can you|could you|would you|kindly)[,\s]+", "", raw, flags=re.I).strip()
         self.hub.publish("log", {"level": "info", "message": f"Command received: {raw[:200]}"})
@@ -284,8 +502,34 @@ class CommandRouter:
             if "there" in low:
                 return self._result(f"Always, {sir}. At your service.", "greeting")
             return self._result(f"Good day, {sir}. How may I assist?", "greeting")
-        if low in ("help", "what can you do", "commands"):
+        if low in ("help", "what can you do", "commands", "show commands",
+                   "what are your abilities", "what are your capabilities",
+                   "what are your features", "how can you help",
+                   "what can you do for me", "tell me what you can do"):
             return self._result(HELP_TEXT, "help")
+        # "Can you move my mouse / control my screen / teach...?" — answer
+        # from real capabilities, never an LLM "as an AI I can't" refusal.
+        cap = re.match(r"can you (move|control|click|type|scroll|drag|see|watch|"
+                       r"read my screen|play chess|teach|explain|set up|setup|"
+                       r"call|message|email|open)\b", low_unstripped)
+        if cap:
+            verb = cap.group(1)
+            desktop_on = bool(cfg.get("privacy", {}).get("desktop_automation"))
+            if verb in ("move", "control", "click", "type", "scroll", "drag",
+                        "see", "watch", "read my screen"):
+                if desktop_on:
+                    return self._result(
+                        f"Yes, {sir} — I control your mouse, keyboard and screen "
+                        "directly. Say 'move my mouse' and watch, or tell me "
+                        "what to click, type or scroll.", "capability")
+                return self._result(
+                    f"Yes, {sir}, I can — desktop control is just switched off. "
+                    "Enable Settings, Privacy, Full control, then say "
+                    "'move my mouse' and I'll show you.", "capability")
+            return self._result(
+                f"Yes, {sir}, I can do that. Just tell me the details and "
+                "I'll get on with it — confidential things I'll confirm first.",
+                "capability")
 
         # Power actions (confirmation-gated)
         m = re.match(r"(lock|sleep|restart|reboot|shutdown|shut down)( (the|my) (pc|computer|system|laptop))?$", low)
@@ -360,24 +604,18 @@ class CommandRouter:
             result = self.agent.setup_meeting(raw, sir=sir)
             return self._result(result["reply"], result["action"],
                                 success=result["success"], data=result.get("data") or {})
-        # ---- Real desktop control: his mouse, his screen (v2.0.7) ----
-        desktop_m = (
-            re.match(r"click (?:on )?(?:the )?(.+?)(?: button| icon| link)?$", low)
-            or re.match(r"(double|right)[ -]?click (?:on )?(?:the )?(.+)$", low)
-            or re.match(r"type (.+)$", raw, re.I)
-            or re.match(r"scroll (down|up)(?: (\d+))?$", low)
-            or re.match(r"press (.+)$", low))
-        if desktop_m and not low.startswith("clickbait"):
+        # ---- Real desktop control: his mouse, his screen (v2.0.7/8) ----
+        if self.is_desktop_command(low) and not low.startswith("clickbait"):
             if not cfg.get("privacy", {}).get("desktop_automation"):
                 return self._result(
-                    f"Desktop control is off, {sir}. Turn on Full control in "
-                    "Settings, Privacy, and I'll use your mouse and screen.",
+                    f"Desktop control is off, {sir} — that's the only reason "
+                    "I can't use your mouse yet. Turn on Full control in "
+                    "Settings, Privacy, then say 'move my mouse' again.",
                     "desktop", success=False)
             if not self.desktop:
                 return self._result(f"Desktop control isn't available in this build, {sir}.",
                                     "desktop", success=False)
-            import asyncio as _asyncio
-            result = await _asyncio.to_thread(self._desktop_command, raw, low, sir)
+            result = await asyncio.to_thread(self._desktop_command, raw, low, sir)
             return self._result(result["reply"], "desktop",
                                 success=result["success"], data=result.get("data") or {})
         m = re.match(r"research (.+?)( and (make|save|write).*)?$", raw, re.I)
@@ -395,6 +633,256 @@ class CommandRouter:
             if result["success"]:
                 return self._result(result["reply"], "screen", data=result)
             return self._result(result["reason"], "screen", success=False, data=result)
+        # ---- v2.0.8: confirmed drafts (email / WhatsApp) ----------------
+        # Confirmation resends the same command with confirm=True; execute
+        # the stored draft exactly as shown (never regenerate silently).
+        if confirm and low in self._pending_drafts:
+            draft = self._pending_drafts[low]
+            if draft["kind"] == "email_reply":
+                result = await asyncio.to_thread(
+                    self.email.send, draft["to"], draft["subject"], draft["body"])
+                if result["success"]:
+                    self._pending_drafts.pop(low, None)
+                    return self._result(
+                        f"Reply sent to {draft['name']} ({draft['to']}), {sir}.",
+                        "email_reply_send", data=result)
+                return self._result(result["reason"], "email_reply_send",
+                                    success=False, data=result)
+            if draft["kind"] == "whatsapp_reply":
+                url = whatsapp_url(draft["phone"], draft["body"])
+                res = platform_auto.open_external(url, cfg)
+                if res["success"]:
+                    self._pending_drafts.pop(low, None)
+                return self._result(
+                    f"WhatsApp chat with {draft['name']} is open with your reply "
+                    f"ready, {sir} — press send in WhatsApp to deliver it. "
+                    "I have not sent it myself." if res["success"] else res["reason"],
+                    "whatsapp_reply_open", success=res["success"],
+                    data={"url": url, **res})
+
+        # ---- SEO audit by voice ------------------------------------------
+        m = re.match(r"(?:seo audit|audit seo|check seo|seo report|audit)"
+                     r"(?: of| for)?\s+(\S+.*)$", low)
+        if m and ("seo" in low or "." in m.group(1)):
+            target = m.group(1).strip()
+            self.hub.publish("log", {"level": "info",
+                                     "message": f"SEO audit: {target}"})
+            report = await fetch_and_audit(target)
+            if not report.get("success"):
+                return self._result(report["reason"], "seo_audit", success=False)
+            path = save_content("seo-audit", f"SEO audit {target}",
+                                audit_markdown(report))
+            issues = report["issues"][:3]
+            top = (" Top fixes: " + "; ".join(
+                f"{c['name']} ({c['detail']})" for c in issues) + "."
+                   if issues else " No basic issues found — excellent.")
+            return self._result(
+                f"SEO audit complete, {sir}: {report['url']} scores "
+                f"{report['score']} out of 100.{top} "
+                f"Full report saved: {path}",
+                "seo_audit", data={"score": report["score"], "path": str(path),
+                                   "issues": [c["name"] for c in report["issues"]]})
+
+        # ---- Content / keywords by voice ---------------------------------
+        m = re.match(r"(?:keyword ideas|keywords|keyword research|"
+                     r"suggest keywords)(?: for| about| on)?\s+(.+)$", raw, re.I)
+        content_kind, content_topic = None, ""
+        if m:
+            content_kind, content_topic = "keywords", m.group(1).strip()
+        else:
+            m = re.match(
+                r"(?:write|create|generate|make)\s+(?:me\s+)?(?:an?\s+)?"
+                r"(blog post|blog|article|social post|facebook post|"
+                r"instagram post|ad copy|advertisement|ad|youtube script|"
+                r"video script|script|content|seo title|meta description)"
+                r"(?:\s+(?:about|on|for)\s+|\s*:\s*)(.+)$", raw, re.I)
+            if m:
+                kind_map = {"blog post": "blog", "blog": "blog",
+                            "article": "article", "social post": "social",
+                            "facebook post": "social", "instagram post": "social",
+                            "ad copy": "ad", "advertisement": "ad", "ad": "ad",
+                            "youtube script": "script", "video script": "script",
+                            "script": "script", "content": "article",
+                            "seo title": "seo_meta", "meta description": "seo_meta"}
+                content_kind = kind_map[m.group(1).lower()]
+                content_topic = re.sub(
+                    r"\s+for (my|the) (website|site|college|institute|channel)$",
+                    "", m.group(2).strip(), flags=re.I)
+        if content_kind and content_topic:
+            result = await generate_content(self.ollama, content_kind,
+                                            content_topic)
+            if not result["success"]:
+                return self._result(result["reason"], "content", success=False)
+            title = f"{content_kind.title()} - {content_topic}"
+            path = save_content(content_kind, title, result["body"])
+            self.db.create("notes", {"title": title,
+                                     "content": result["body"][:4000]})
+            preview = result["body"][:700].strip()
+            return self._result(
+                f"Done, {sir} — saved to {path}. Here it is:\n\n{preview}"
+                + ("\n\n…(full text in the saved file)" 
+                   if len(result["body"]) > 700 else ""),
+                "content", data={"path": str(path), "kind": content_kind,
+                                 "topic": content_topic})
+
+        # ---- WhatsApp: read visible chats (honest screen route) ----------
+        if re.match(r"(read|check|show|open and read)( my| the)? whatsapp"
+                    r"( messages| chats)?$", low) or \
+                low in ("any whatsapp messages", "what's on whatsapp",
+                        "whats on whatsapp", "read whatsapp"):
+            res = platform_auto.open_external("https://web.whatsapp.com", cfg)
+            if not res["success"]:
+                return self._result(res["reason"], "whatsapp_read",
+                                    success=False, data=res)
+            limit_note = ("WhatsApp has no desktop API, Sir, so I read it from "
+                          "your screen — only chats visible right now, nothing "
+                          "hidden or deleted.")
+            if not self.screen:
+                return self._result(
+                    f"WhatsApp Web is open, {sir}. {limit_note} Screen reading "
+                    "isn't available in this build, so I can't summarise it yet.",
+                    "whatsapp_read", success=False)
+            await asyncio.sleep(self.whatsapp_wait_s)
+            result = await self.screen.describe(
+                "This is WhatsApp. Summarise the visible chats: who messaged, "
+                "unread counts if shown, and the last message of each visible "
+                "chat. Only report what is actually visible; say so if the "
+                "login QR code is showing instead.")
+            if result.get("success"):
+                return self._result(
+                    f"{limit_note}\n\n{result['reply']}", "whatsapp_read",
+                    data=result)
+            return self._result(
+                f"WhatsApp Web is open, {sir}, but I couldn't read the screen: "
+                f"{result.get('reason', '')} {limit_note} If a QR code is "
+                "showing, scan it once with your phone, then ask again.",
+                "whatsapp_read", success=False, data=result)
+
+        # ---- WhatsApp: draft a reply (user presses send) -----------------
+        m = re.match(r"(?:draft (?:a )?reply to|reply to) "
+                     r"((?:(?!\bemail\b|\bsaying\b).)+?) on whatsapp"
+                     r"(?:\s+(saying|agreeing|declining|thanking|that|:)\s*(.*))?$",
+                     raw, re.I) or \
+            re.match(r"draft (?:a )?whatsapp reply to (.+?)"
+                     r"(?:\s+(saying|agreeing|declining|thanking|that|:)\s*(.*))?$",
+                     raw, re.I)
+        if m:
+            target_raw = m.group(1).strip()
+            instruction = self._draft_instruction(m.group(2) or "saying",
+                                                  m.group(3) or "")
+            contact = resolve_contact(cfg, target_raw)
+            if not contact or not contact.get("phone"):
+                return self._result(
+                    f"I don't have a phone number for '{target_raw}', {sir}. "
+                    "Add them in Settings, Accounts, Contacts — then I'll "
+                    "prepare WhatsApp replies for them.",
+                    "whatsapp_draft", success=False)
+            name = contact.get("name") or target_raw
+            body = await self._ai_text(
+                "Write a short, natural WhatsApp reply only — no subject, no "
+                "explanation. Friendly, professional, ready to send.",
+                f"Reply to {name}. Instruction: {instruction or 'Reply politely.'}",
+                num_predict=160)
+            if not body:
+                body = instruction or "Thank you for your message. I will get back to you shortly."
+            self.db.create("notes", {"title": f"WhatsApp draft to {name}",
+                                     "content": body})
+            self._pending_drafts[low] = {"kind": "whatsapp_reply",
+                                         "name": name,
+                                         "phone": contact["phone"],
+                                         "body": body}
+            return self._result(
+                f"Draft reply to {name} on WhatsApp, {sir}:\n\n\"{body}\"\n\n"
+                "Shall I open the chat with this ready? You'll press send "
+                "yourself — I never send WhatsApp messages on my own. "
+                "Confirm, or say it again with changes.",
+                "whatsapp_draft", success=False,
+                data={"draft": body, "to": name}, needs_confirmation=True)
+
+        # ---- Email: draft a reply (confirm before sending) ---------------
+        m = re.match(r"(?:draft (?:a )?reply to|reply to) (?:the )?"
+                     r"(latest|last) email"
+                     r"(?:\s+(saying|agreeing|declining|thanking|that|:)\s*(.*))?$",
+                     raw, re.I)
+        email_target, email_instruction = None, ""
+        if m:
+            email_target = "latest"
+            email_instruction = self._draft_instruction(
+                m.group(2) or "saying", m.group(3) or "")
+        else:
+            m = re.match(r"(?:draft (?:a )?reply to|reply to) (.+?)"
+                         r"(?:'s)? email"
+                         r"(?:\s+(saying|agreeing|declining|thanking|that|:)\s*(.*))?$",
+                         raw, re.I) or \
+                re.match(r"draft (?:a )?reply to (.+?)"
+                         r"\s+(saying|agreeing|declining|thanking|that|:)\s*(.*)$",
+                         raw, re.I)
+            if m:
+                email_target = m.group(1).strip()
+                email_instruction = self._draft_instruction(
+                    m.group(2) or "saying", m.group(3) or "")
+        if email_target:
+            result = await asyncio.to_thread(self.email.fetch_latest, 10)
+            if not result["success"]:
+                return self._result(result["reason"], "email_draft_reply",
+                                    success=False, data=result)
+            msgs = result["messages"]
+            original = None
+            if msgs and email_target == "latest":
+                original = msgs[0]
+            elif msgs:
+                t = email_target.lower()
+                original = next(
+                    (x for x in msgs
+                     if t in (x.get("from") or "").lower()
+                     or t in (x.get("from_address") or "").lower()
+                     or (x.get("from") or "").lower().split(" ")[0] == t),
+                    None)
+            if original:
+                to_addr = original.get("from_address") or ""
+                name = original.get("from") or email_target
+                subject = original.get("subject") or "your email"
+                if not subject.lower().startswith("re:"):
+                    subject = "Re: " + subject
+                context = (f"Original email from {name} <{to_addr}>, "
+                           f"subject '{original.get('subject')}':\n"
+                           f"{original.get('body') or original.get('snippet') or ''}")
+            else:
+                contact = resolve_contact(cfg, email_target)
+                if not contact or not contact.get("email"):
+                    senders = ", ".join(sorted({x.get("from") or "?"
+                                                for x in msgs})) or "none"
+                    return self._result(
+                        f"I couldn't find a recent email from '{email_target}', "
+                        f"{sir}. Recent senders: {senders}. Add the person in "
+                        "Settings, Accounts, Contacts, or say 'draft a reply "
+                        "to the latest email'.",
+                        "email_draft_reply", success=False)
+                to_addr, name = contact["email"], contact.get("name") or email_target
+                subject, context = "Re: your email", f"Replying to {name}."
+            body = await self._ai_text(
+                "Draft a professional email reply body only — greeting, clear "
+                "answer, polite closing with the sender's name placeholder "
+                "removed. Ready to send, no explanation.",
+                f"{context}\n\nInstruction: {email_instruction or 'Reply politely and helpfully.'}")
+            if not body:
+                body = (f"Dear {name},\n\nThank you for your email. "
+                        f"{email_instruction or 'I will get back to you shortly.'}\n\n"
+                        "Best regards")
+            self.db.create("notes", {"title": f"Email reply draft to {name}",
+                                     "content": f"To: {to_addr}\nSubject: {subject}\n\n{body}"})
+            self._pending_drafts[low] = {"kind": "email_reply", "name": name,
+                                         "to": to_addr, "subject": subject,
+                                         "body": body}
+            return self._result(
+                f"Draft reply to {name} ({to_addr}), {sir} — "
+                f"subject \"{subject}\":\n\n{body}\n\n"
+                "Shall I send this? Sending always needs your confirmation. "
+                "Confirm to send, or say the command again with changes to redraft.",
+                "email_draft_reply", success=False,
+                data={"draft": body, "to": to_addr, "subject": subject},
+                needs_confirmation=True)
+
         m = re.match(r"draft (an )?email to (.+?) (?:about|saying|that) (.+)", raw, re.I)
         if m:
             target_raw, topic = m.group(2), m.group(3).strip()
@@ -728,6 +1216,22 @@ class CommandRouter:
             return self._result(f"Closing {target}, {sir}." if res["success"] else res["reason"],
                                 "close_app", success=res["success"], data=res)
 
+        # Open + do combos: "open notepad and type hello",
+        # "open chrome and search cats", "open youtube and play lofi".
+        combo = re.match(r"((?:open|launch|go to|visit) .+?) and "
+                         r"((?:type|write|click|scroll|press|search|play|move|drag) .+)$",
+                         raw, re.I)
+        if combo:
+            first = await self.handle(combo.group(1).strip(), confirm=confirm)
+            if not first.get("success"):
+                return first
+            await asyncio.sleep(1.2)  # let the app/page appear
+            second = await self.handle(combo.group(2).strip(), confirm=confirm)
+            return self._result(
+                first["reply"].rstrip(".") + ". " + second["reply"],
+                "combo", success=bool(second.get("success")),
+                data={"first": first.get("data") or {}, "second": second.get("data") or {}})
+
         # Open website / app — never dead-end on an allowlist refusal.
         m = re.match(r"(?:open|launch|go to|visit) (.+)", low)
         if m:
@@ -755,6 +1259,21 @@ class CommandRouter:
             return self._result(f"Searching for '{clean}', {sir}." if res["success"] else res["reason"],
                                 "search_web", success=res["success"], data={"url": url, **res})
 
+        # Task-like requests mentioning the screen/mouse/computer must not
+        # fall to plain chat (LLM would improvise a refusal). Guide instead.
+        if re.search(r"\b(mouse|cursor|screen|desktop|keyboard)\b", low) and \
+                re.search(r"\b(move|click|type|scroll|drag|press|control|use|"
+                          r"open|close|show|read|look|watch|do)\b", low):
+            desktop_on = bool(cfg.get("privacy", {}).get("desktop_automation"))
+            hint = ("Try: 'move my mouse', 'click the [button name]', "
+                    "'scroll down', 'type [text]', or 'what\'s on my screen'.")
+            if not desktop_on:
+                hint = ("First enable Settings, Privacy, Full control. " + hint)
+            return self._result(
+                f"I can work your mouse and screen directly, {sir} — "
+                f"I just need the exact step. {hint}", "desktop_guide",
+                success=False)
+
         # Garbled transcript that matched nothing: one fast LLM correction
         # pass; only apply if it maps to a known command intent.
         if not looks_like_command(raw):
@@ -775,9 +1294,7 @@ class CommandRouter:
         # Unknown -> Ollama if available, else graceful message.
         status = await self.ollama.status()
         if status["available"] and status.get("model_present"):
-            system = cfg.get("ai", {}).get("system_prompt") or (
-                f"You are J.A.R.V.I.S., a calm, professional desktop assistant. "
-                f"Address the user as '{sir}'. Answer in 1-3 short sentences.")
+            system = build_system_prompt(cfg)
             result = await self.ollama.chat(
                 [{"role": "system", "content": system}, {"role": "user", "content": raw}])
             if result["success"] and result["reply"]:

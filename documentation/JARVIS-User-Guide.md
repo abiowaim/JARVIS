@@ -1,6 +1,6 @@
 # JARVIS User Guide
 
-J.A.R.V.I.S. AI Desktop Assistant, version 2.0.0, by ClickLytics.
+J.A.R.V.I.S. AI Desktop Assistant, version 2.0.8, by ClickLytics.
 A friendly guide for everyday use. No technical knowledge needed.
 
 ## What is JARVIS?
@@ -253,3 +253,31 @@ what you tried, and the Diagnostics result. Never share passwords or private
 files when asking for help.
 
 Thank you for using JARVIS. At your service.
+
+
+## New in v2.0.8 — mouse, email & WhatsApp drafts, SEO and content
+
+Turn on **Settings → Privacy → Full control** first. Normal tasks JARVIS
+does immediately; confidential things (sending, passwords, money, deleting)
+he always asks you first.
+
+- **Mouse & screen:** "move my mouse", "move mouse to center", "click the
+  Play button", "scroll down", "type hello", "what's on my screen".
+  Emergency stop: say "stop task", press Ctrl+Alt+J, or push the mouse
+  into a screen corner.
+- **Email:** "read my emails", then "draft a reply to Ahmed's email saying
+  admission is open" (or "agreeing" / "declining"). JARVIS shows the draft
+  and only sends after you confirm. Setup: Settings → Accounts with a
+  Gmail app password (myaccount.google.com/apppasswords).
+- **WhatsApp:** WhatsApp has no desktop API, so JARVIS reads it from your
+  screen: "read my WhatsApp" opens WhatsApp Web and summarises the chats
+  visible on screen (scan the QR code once with your phone if asked).
+  "Draft a reply to Ahmed on WhatsApp saying…" prepares the message in the
+  chat — you press send yourself. JARVIS never sends WhatsApp messages.
+- **SEO & content:** "SEO audit hajverycollege.com" (score + fixes, report
+  saved in Documents → JARVIS Content), "write a blog post about digital
+  marketing for my website", "keyword ideas for computer courses in
+  Lahore", "write a social post about admissions open". Files are saved
+  locally; JARVIS does not publish anything without you.
+- **Teaching:** "explain digital marketing to my students" or "teach SEO
+  to my students" starts Lecture Mode with board, examples and quiz.

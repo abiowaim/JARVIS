@@ -718,6 +718,37 @@ class DesktopController:
             return {"success": True, "action": "move", "x": tx, "y": ty}
         return self._run("move", do)
 
+    def demo_move(self, radius: int = 130) -> dict:
+        """Visible proof of control (v2.0.8): smooth circle around the
+        current cursor position, then return to exactly where it was."""
+        def do(gui):
+            pos = gui.position()
+            cx, cy = int(pos[0]), int(pos[1])
+            size = gui.size()
+            # Keep the whole circle on screen (and off the failsafe corners).
+            cx = max(radius + 10, min(cx, int(size[0]) - radius - 10))
+            cy = max(radius + 10, min(cy, int(size[1]) - radius - 10))
+            if not self._tween_to(gui, cx + radius, cy, 0.35):
+                return self._fail("Mouse demo aborted by emergency stop, Sir.",
+                                  stopped=True)
+            steps = 24
+            for i in range(1, steps + 1):
+                if self._stop.is_set():
+                    return self._fail("Mouse demo aborted by emergency stop, Sir.",
+                                      stopped=True)
+                ang = 2 * math.pi * i / steps
+                x, y = self._clamp(gui, cx + radius * math.cos(ang),
+                                   cy + radius * math.sin(ang))
+                gui.moveTo(x, y, duration=0)
+                self._sleep(0.035)
+            if not self._tween_to(gui, int(pos[0]), int(pos[1]), 0.35):
+                return self._fail("Mouse demo aborted by emergency stop, Sir.",
+                                  stopped=True)
+            self._log("mouse demo: circle + return to start")
+            return {"success": True, "action": "demo_move",
+                    "x": int(pos[0]), "y": int(pos[1])}
+        return self._run("demo_move", do)
+
     def click(self, x: Optional[float] = None, y: Optional[float] = None,
               button: str = "left", clicks: int = 1,
               duration: Optional[float] = None) -> dict:
