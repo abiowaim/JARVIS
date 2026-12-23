@@ -69,6 +69,7 @@ HELP_TEXT = (
     "digital marketing', 'keyword ideas for computer courses', 'write a social "
     "post about admissions'. "
     "Teaching: 'explain digital marketing to my students' starts Lecture Mode. "
+    "Interface: 'activate crimson mode' for the red HUD, 'jarvis mode' for cyan. "
     "Plus weather, time, battery, system status, memory, notes, to-dos, "
     "calculator and unit conversion. Normal tasks I do immediately; "
     "confidential things — passwords, OTPs, banking, sending, deleting — "
@@ -530,6 +531,25 @@ class CommandRouter:
                 f"Yes, {sir}, I can do that. Just tell me the details and "
                 "I'll get on with it — confidential things I'll confirm first.",
                 "capability")
+
+        # Interface theme (v2.0.9): Crimson HUD <-> classic JARVIS cyan.
+        # Frontend also intercepts this locally for instant switching; the
+        # backend route persists it in config so it survives restarts.
+        # Match on the unstripped text: the wake-word stripper above turns
+        # "jarvis mode" into just "mode".
+        raw_low = raw.lower().strip(" .!?")
+        theme_m = re.match(
+            r"(?:jarvis[,\s]+)?(?:activate|enable|switch to|turn on|start)?\s*"
+            r"(crimson|red|jarvis|cyan|classic|normal)(?: mode| theme)?$",
+            raw_low)
+        if theme_m and ("mode" in raw_low or "theme" in raw_low
+                        or "activate" in raw_low or "switch" in raw_low):
+            mode = ("crimson" if theme_m.group(1) in ("crimson", "red")
+                    else "jarvis")
+            self.config_store.update({"appearance": {"theme_mode": mode}})
+            reply = (f"Crimson Mode activated, {sir}." if mode == "crimson"
+                     else f"JARVIS mode restored, {sir}.")
+            return self._result(reply, "theme", data={"theme": mode})
 
         # Power actions (confirmation-gated)
         m = re.match(r"(lock|sleep|restart|reboot|shutdown|shut down)( (the|my) (pc|computer|system|laptop))?$", low)

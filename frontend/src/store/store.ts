@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 
-export type AiState = 'idle' | 'listening' | 'thinking' | 'speaking' | 'error';
+export type AiState = 'idle' | 'listening' | 'thinking' | 'speaking' | 'task' | 'error';
+export type ThemeMode = 'jarvis' | 'crimson';
 export interface Telemetry {
   cpu_percent: number | null; ram_percent: number | null;
   ram_used_gb: number | null; ram_total_gb: number | null;
@@ -44,6 +45,7 @@ interface State {
   settingsOpen: boolean; drawerOpen: boolean; wizardOpen: boolean;
   pendingConfirm: { text: string; prompt: string } | null;
   listening: boolean;
+  theme: ThemeMode; showEarth: boolean;
   lecture: any | null; lectureIndex: number; lecturePlaying: boolean; agentTask: string | null;
   set: (p: Partial<State>) => void;
   addLog: (level: string, message: string, ts?: string) => void;
@@ -58,6 +60,7 @@ export const useStore = create<State>((set, get) => ({
   voiceStatus: null, visionStatus: null,
   tab: 'overview', settingsOpen: false, drawerOpen: false, wizardOpen: false,
   pendingConfirm: null, listening: false,
+  theme: 'jarvis', showEarth: false,
   lecture: null, lectureIndex: 0, lecturePlaying: false, agentTask: null,
   set: (p) => set(p),
   addLog: (level, message, ts) =>

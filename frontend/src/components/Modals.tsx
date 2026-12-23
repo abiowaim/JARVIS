@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../store/store';
 import { api, errMsg } from '../lib/api';
-import { sendCommand, toggleListening } from '../lib/actions';
+import { sendCommand, toggleListening, setThemeMode } from '../lib/actions';
 
 const getPath = (obj: any, path: string, fallback: any = '') => {
   let cur = obj;
@@ -328,6 +328,17 @@ export function SettingsModal() {
               <Field label="Gesture sensitivity"><input type="range" min={0.1} max={1} step={0.05} value={g('camera.gesture_sensitivity', 0.6)} onChange={(e) => put('camera.gesture_sensitivity', Number(e.target.value))} /></Field>
             </>}
             {section === 'appearance' && <>
+              <Field label="Interface mode">
+                <div className="theme-switch big" role="group" aria-label="Interface mode">
+                  <button className={g('appearance.theme_mode', 'jarvis') !== 'crimson' ? 'active cyan' : ''}
+                    onClick={() => { put('appearance.theme_mode', 'jarvis'); setThemeMode('jarvis'); }}>JARVIS · cyan</button>
+                  <button className={g('appearance.theme_mode', 'jarvis') === 'crimson' ? 'active crimson' : ''}
+                    onClick={() => { put('appearance.theme_mode', 'crimson'); setThemeMode('crimson'); }}>CRIMSON · red</button>
+                </div>
+                <small>Or say “activate crimson mode” / “jarvis mode”. Saved automatically.</small>
+              </Field>
+              <Toggle label="Earth hologram behind the core" value={g('appearance.show_earth', false)}
+                onChange={(v: boolean) => { put('appearance.show_earth', v); useStore.getState().set({ showEarth: v }); }} />
               <Toggle label="Scanline overlay" value={g('appearance.scanlines', true)} onChange={(v: boolean) => { put('appearance.scanlines', v); document.body.classList.toggle('no-scanlines', !v); }} />
               <Toggle label="Animations" value={g('appearance.animations', true)} onChange={(v: boolean) => { put('appearance.animations', v); document.body.classList.toggle('no-anim', !v); }} />
               <Field label="Accent colour"><input type="color" value={g('appearance.accent', '#00f0ff')} onChange={(e) => { put('appearance.accent', e.target.value); document.documentElement.style.setProperty('--cyan', e.target.value); }} /></Field>

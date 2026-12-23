@@ -79,6 +79,30 @@ export function stopSpeaking() {
   if (S().aiState === 'speaking') S().set({ aiState: 'idle' });
 }
 
+
+/** Switch HUD theme instantly + persist to backend config (v2.0.9).
+ *  'jarvis' = classic cyan, 'crimson' = red/black special mode. */
+export function setThemeMode(mode: 'jarvis' | 'crimson', announce = false) {
+  const s = S();
+  s.set({ theme: mode });
+  document.documentElement.dataset.theme = mode;
+  const cfg = s.config || {};
+  const next = { ...cfg, appearance: { ...(cfg.appearance || {}), theme_mode: mode } };
+  s.set({ config: next });
+  api.putConfig(next).catch(() => { /* backend offline: UI theme still applied */ });
+  s.addLog('info', mode === 'crimson' ? '🔴 Crimson Mode activated' : '🔵 JARVIS mode restored');
+  if (announce) {
+    const reply = mode === 'crimson' ? 'Crimson Mode activated, Sir.' : 'JARVIS mode restored, Sir.';
+    s.addMessage('jarvis', reply);
+    speak(reply);
+  }
+}
+export function applyThemeFromConfig(cfg: any) {
+  const mode = cfg?.appearance?.theme_mode === 'crimson' ? 'crimson' : 'jarvis';
+  S().set({ theme: mode, showEarth: !!cfg?.appearance?.show_earth });
+  document.documentElement.dataset.theme = mode;
+}
+
 /** Send a command to the backend; fall back to streamed AI chat for plain
  *  questions when the command route rejects/doesn't handle the text. */
 export async function sendCommand(raw: string, confirm = false): Promise<void> {
@@ -94,6 +118,14 @@ export async function sendCommand(raw: string, confirm = false): Promise<void> {
   if (local === '/help') {
     s.addMessage('jarvis', 'Commands: /note, /weather, /camera, /listen, /vitals, /memory, /reminder, /timer, /settings, /help — or just ask me anything, e.g. "open Chrome", "what\'s the weather", "remind me in 10 minutes".');
     s.set({ aiState: 'idle' }); return;
+  }
+  // Theme commands (v2.0.9): instant local switch, persisted to config.
+  const themeMatch = local
+    .match(/^(?:jarvis[,\s]+)?(?:activate|enable|switch to|turn on|start)?\s*(crimson|red|jarvis|cyan|classic|normal)(?: mode| theme)?[.!?]?$/);
+  if (themeMatch && /(mode|theme|activate|switch)/.test(local)) {
+    setThemeMode(themeMatch[1] === 'crimson' || themeMatch[1] === 'red' ? 'crimson' : 'jarvis', true);
+    s.set({ aiState: 'idle' });
+    return;
   }
   // Lecture Mode commands (teacher)
   const lectureMatch = text.match(/^(?:explain|teach|lecture on|start lecture(?: on)?)\s+(.+?)(?:\s+to (?:my )?(?:students|class))?$/i);
@@ -154,6 +186,7 @@ export async function sendCommand(raw: string, confirm = false): Promise<void> {
     s.addMessage('jarvis', reply);
     s.addLog(res?.success === false ? 'warn' : 'info', `Command "${text}" → ${res?.action || 'ok'}`);
     if (res?.data?.weather) s.set({ weather: normalizeWeather(res.data.weather) });
+    if (res?.data?.theme === 'crimson' || res?.data?.theme === 'jarvis') setThemeMode(res.data.theme);
     s.set({ aiState: 'idle' });
     // Long replies (drafts, audits, blog posts): speak the opening only,
     // full text stays on screen / in the saved file.
@@ -392,7 +425,7 @@ export async function refreshStatuses() {
     ['config', api.getConfig(), 'config'],
   ];
   for (const [name, p, key] of jobs) {
-    try { S().set({ [key]: await p } as any); }
+    try { const v = await p; S().set({ [key]: v } as any); if (key === 'config') applyThemeFromConfig(v); }
     catch (e: any) { S().addLog('warn', `${name} status unavailable: ${errMsg(e)}`); }
   }
 }

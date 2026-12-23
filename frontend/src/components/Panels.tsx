@@ -324,6 +324,7 @@ export function ActivityPanel() {
         </div>
       </Panel>
       <LogPanel tall />
+      <HandPanel />
     </div>
   );
 }

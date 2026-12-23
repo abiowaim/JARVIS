@@ -2,13 +2,15 @@ import { Component, Suspense, lazy, useEffect, useRef, useState } from 'react';
 import {
   Settings, Minus, Square, X, Send, Mic, MicOff, Square as StopIcon, LayoutGrid,
   SkipBack, SkipForward, Play, Pause, Volume2, Volume1, VolumeX, WifiOff,
+  GraduationCap, Crown, Mail, MessageCircle, SearchCheck, Monitor, CalendarClock, Globe2,
 } from 'lucide-react';
 const Earth = lazy(() => import('./components/Earth')); // three.js in its own chunk
-import { VitalsPanel, HandPanel, ClockPanel, WeatherPanel, LogPanel, MemoryPanel, ActivityPanel, Panel } from './components/Panels';
+import { VitalsPanel, ClockPanel, WeatherPanel, LogPanel, MemoryPanel, ActivityPanel } from './components/Panels';
 import { SettingsModal, CommandDrawer, ConfirmDialog, SetupWizard } from './components/Modals';
 import { useStore, normalizeTelemetry } from './store/store';
 import { api, initBackendInfo, wsUrl, errMsg } from './lib/api';
-import { sendCommand, toggleListening, stopSpeaking, refreshWeather, refreshStatuses, preloadVoices, speak, lectureControl } from './lib/actions';
+import { sendCommand, toggleListening, stopSpeaking, refreshWeather, refreshStatuses, preloadVoices, speak, lectureControl, setThemeMode } from './lib/actions';
+import Core from './components/Core';
 
 function Logo() {
   return (
@@ -29,7 +31,7 @@ function Conversation() {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => { ref.current?.scrollTo({ top: ref.current.scrollHeight, behavior: 'smooth' }); }, [messages]);
   return (
-    <Panel title="Conversation" icon={null} className="conversation">
+    <section className="conversation glass" aria-label="Conversation">
       <div className="chat-box" ref={ref}>
         {messages.length === 0 && (
           <div className="chat-empty">Good day. Ask me anything, or try “open Chrome”, “what's the weather”, “/help”.</div>
@@ -41,18 +43,49 @@ function Conversation() {
           </div>
         ))}
       </div>
-    </Panel>
+    </section>
+  );
+}
+
+const QUICK_ACTIONS: Array<{ label: string; icon: any; command?: string; fill?: string }> = [
+  { label: 'Lecture', icon: GraduationCap, fill: 'explain digital marketing to my students' },
+  { label: 'Chess', icon: Crown, command: 'play chess against a bot level 3' },
+  { label: 'Email', icon: Mail, command: 'read my emails' },
+  { label: 'WhatsApp', icon: MessageCircle, command: 'read my WhatsApp' },
+  { label: 'SEO Audit', icon: SearchCheck, fill: 'SEO audit hajverycollege.com' },
+  { label: 'Screen', icon: Monitor, command: "what's on my screen" },
+  { label: 'Meeting', icon: CalendarClock, fill: 'setup meeting with Ahmed tomorrow at 5pm about admissions' },
+];
+function QuickChips() {
+  return (
+    <div className="quick-chips" aria-label="Quick actions">
+      {QUICK_ACTIONS.map(({ label, icon: Icon, command, fill }) => (
+        <button key={label} className="quick-chip" title={fill || command}
+          onClick={() => {
+            if (command) sendCommand(command);
+            else if (fill) window.dispatchEvent(new CustomEvent('jarvis-fill-input', { detail: fill }));
+          }}>
+          <Icon size={14} /> {label}
+        </button>
+      ))}
+    </div>
   );
 }
 
 function CommandInput({ compact = false }: { compact?: boolean }) {
   const [text, setText] = useState('');
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const onFill = (e: any) => { setText(String(e.detail || '')); inputRef.current?.focus(); };
+    window.addEventListener('jarvis-fill-input', onFill);
+    return () => window.removeEventListener('jarvis-fill-input', onFill);
+  }, []);
   const listening = useStore((s) => s.listening);
   const aiState = useStore((s) => s.aiState);
   const submit = (e: any) => { e.preventDefault(); if (text.trim()) { sendCommand(text); setText(''); } };
   return (
-    <form className={`command-input ${compact ? 'compact' : ''}`} onSubmit={submit}>
-      <input value={text} onChange={(e) => setText(e.target.value)}
+    <form className={`command-input pill ${compact ? 'compact' : ''}`} onSubmit={submit}>
+      <input ref={inputRef} value={text} onChange={(e) => setText(e.target.value)}
         placeholder="Ask JARVIS…  ( /help for commands )" aria-label="Command input" />
       <button type="button" className={`icon-btn big ${listening ? 'active-mic' : ''}`}
         title={listening ? 'Stop listening' : 'Voice input (Ctrl+Shift+J)'} onClick={() => toggleListening()}>
@@ -339,7 +372,8 @@ export default function App() {
             store.set({ downloads: { ...store.downloads, [name]: { ...msg.data, name } } });
             if ((msg.data?.percent ?? 0) >= 100) store.toast('success', `Download complete: ${name}`);
           } else if (msg.type === 'agent_progress') {
-            store.set({ agentTask: msg.data?.task || null });
+            store.set({ agentTask: msg.data?.task || null,
+              aiState: msg.data?.task ? 'task' : (store.aiState === 'task' ? 'idle' : store.aiState) });
             store.addLog('info', `🤖 ${msg.data?.message || ''}`);
             if (msg.data?.speak && msg.data?.message) speak(msg.data.message, true);
           } else if (msg.type === 'connected') {
@@ -435,12 +469,12 @@ export default function App() {
     : 'Backend online';
 
   return (
-    <div className="app">
+    <div className={`app theme-${s.theme}`}>
       <div className="bg-grid" /><div className="bg-scan" /><LectureBoard />
       <header className="topbar">
         <div className="brand"><Logo />
           <div><div className="brand-name">J.A.R.V.I.S.</div>
-            <div className="brand-sub">AI DESKTOP ASSISTANT · v2.0.8 · ClickLytics</div></div>
+            <div className="brand-sub">AI DESKTOP ASSISTANT · v2.0.9 · ClickLytics</div></div>
         </div>
         <nav className="tabs">
           {(['overview', 'memory', 'activity'] as const).map((t) => (
@@ -452,7 +486,18 @@ export default function App() {
         <div className="topbar-right">
           {s.config?.screen?.watch_enabled && <span className="ai-status warn" title="Screen Watch is ON (local-only)"><span className="dot" />👁 Screen Watch</span>}
           {s.agentTask && <span className="ai-status warn"><span className="dot" />🤖 {s.agentTask}</span>}
+          <span className="status-dots" title={`Backend ${s.connected ? 'online' : 'offline'} · ${aiLabel} · Mic ${s.listening ? 'listening' : 'off'}`}>
+            <span className={`sdot ${s.connected ? 'on' : 'off'}`} />
+            <span className={`sdot ${aiDot === 'on' ? 'on' : aiDot === 'warn' ? 'warn' : 'off'}`} />
+            <span className={`sdot ${s.listening ? 'mic' : ''}`} />
+          </span>
           <span className={`ai-status ${aiDot}`} title={aiLabel}><span className="dot" />{aiLabel}</span>
+          <div className="theme-switch" role="group" aria-label="Interface mode">
+            <button className={s.theme === 'jarvis' ? 'active cyan' : ''} title="JARVIS mode (cyan)"
+              onClick={() => setThemeMode('jarvis')}>JARVIS</button>
+            <button className={s.theme === 'crimson' ? 'active crimson' : ''} title="Crimson Mode (red) — or say 'activate crimson mode'"
+              onClick={() => setThemeMode('crimson')}>CRIMSON</button>
+          </div>
           <button className="icon-btn" title="Settings" onClick={() => s.set({ settingsOpen: true })}><Settings size={17} /></button>
           {electron?.isElectron && (
             <span className="window-controls">
@@ -473,13 +518,26 @@ export default function App() {
       <main className="layout">
         {s.tab === 'overview' && (
           <>
-            <aside className="col left"><VitalsPanel /><HandPanel /></aside>
-            <section className="col center">
-              <Suspense fallback={<div className="earth-wrap"><div className="earth-state">INITIALISING HOLOGRAM…</div></div>}><Earth /></Suspense>
+            <aside className="col left hud-rail"><VitalsPanel /><ClockPanel /></aside>
+            <section className="col center hud-center">
+              <div className="core-stage">
+                {s.showEarth && (
+                  <div className="earth-bg">
+                    <Suspense fallback={null}><Earth /></Suspense>
+                  </div>
+                )}
+                <Core />
+                <button className={`earth-toggle ${s.showEarth ? 'on' : ''}`}
+                  title={s.showEarth ? 'Hide Earth hologram' : 'Show Earth hologram behind the core'}
+                  onClick={() => s.set({ showEarth: !s.showEarth })}>
+                  <Globe2 size={14} /> Earth
+                </button>
+              </div>
+              <QuickChips />
               <Conversation />
               <CommandInput />
             </section>
-            <aside className="col right"><ClockPanel /><WeatherPanel /><LogPanel /></aside>
+            <aside className="col right hud-rail"><WeatherPanel /><LogPanel /></aside>
           </>
         )}
         {s.tab === 'memory' && <MemoryPanel />}
@@ -490,7 +548,7 @@ export default function App() {
         <button className="btn primary" onClick={() => s.set({ drawerOpen: !s.drawerOpen })}>
           <LayoutGrid size={15} /> Command Center
         </button>
-        <CommandInput compact />
+        <span className="footer-hint">Say “Jarvis, …” · “activate crimson mode” · Ctrl+Shift+J</span>
         <div className="media-controls">
           <button className="icon-btn" title="Previous track" onClick={() => sendCommand('previous track')}><SkipBack size={16} /></button>
           <button className="icon-btn" title="Play / pause" onClick={() => sendCommand('play pause')}><Play size={16} /><Pause size={16} className="overlap" /></button>

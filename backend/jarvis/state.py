@@ -28,7 +28,8 @@ CAPABILITIES_PROMPT = (
     "Spotify; play chess against a bot on screen; set up meetings, alarms, "
     "reminders and timers; read and (with confirmation) send email; open "
     "WhatsApp chats and call screens; research topics into notes; remember "
-    "facts; and teach lectures to students in Lecture Mode. "
+    "facts; teach lectures to students in Lecture Mode; and switch the "
+    "interface between JARVIS cyan mode and red Crimson Mode. "
     "NEVER say 'as an AI I cannot' / 'I don't have the capability' about "
     "these abilities — you do. Normal tasks are done immediately without "
     "asking. Confidential/sensitive actions (passwords, OTPs, banking/"
@@ -81,7 +82,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "language": "en",
     },
     "camera": {"enabled": False, "device_index": 0, "gestures_enabled": False},
-    "appearance": {"theme": "dark", "accent": "#00d4ff", "animations": True},
+    "appearance": {"theme": "dark", "theme_mode": "jarvis", "accent": "#00d4ff", "animations": True, "show_earth": False},
     "privacy": {
         "full_control": False,
         "desktop_automation": False,

@@ -29,7 +29,7 @@ from .lecture import generate_lecture, save_lecture_notes
 from .screen import ScreenService
 from .voice import VoiceService
 
-VERSION = "2.0.8"
+VERSION = "2.0.9"
 
 
 class CommandRequest(BaseModel):

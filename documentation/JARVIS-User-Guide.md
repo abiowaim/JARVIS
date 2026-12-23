@@ -1,6 +1,6 @@
 # JARVIS User Guide
 
-J.A.R.V.I.S. AI Desktop Assistant, version 2.0.8, by ClickLytics.
+J.A.R.V.I.S. AI Desktop Assistant, version 2.0.9, by ClickLytics.
 A friendly guide for everyday use. No technical knowledge needed.
 
 ## What is JARVIS?
@@ -281,3 +281,24 @@ he always asks you first.
   locally; JARVIS does not publish anything without you.
 - **Teaching:** "explain digital marketing to my students" or "teach SEO
   to my students" starts Lecture Mode with board, examples and quiz.
+
+
+## New in v2.0.9 — cinematic HUD interface & Crimson Mode
+
+The home screen is redesigned around a living AI core. The orb reacts to
+what JARVIS is doing: calm breathing on standby, expanding rings when
+listening to you, fast spin while thinking, waveform while speaking, and a
+special state while a task (chess, meeting, research) is executing.
+
+- **Crimson Mode (red/black):** say **"activate crimson mode"**, click
+  **CRIMSON** in the top bar, or use Settings → Appearance. Say
+  **"jarvis mode"** to return to classic cyan. Your choice is remembered.
+- **Quick action chips** under the core: Lecture, Chess, Email, WhatsApp,
+  SEO Audit, Screen, Meeting. Chips that need details (Lecture, SEO,
+  Meeting) fill the command box first so you can edit before sending.
+- **Command pill:** type or use the mic at the bottom centre.
+- **Earth hologram:** the small **Earth** button on the core stage shows
+  the rotating Earth behind the core; off by default for a clean look.
+- Hand Tracking moved to the **Activity** tab. Everything else — lecture
+  board, settings, memory, desktop control, email/WhatsApp drafts, SEO —
+  works exactly as before, in both colour modes.
